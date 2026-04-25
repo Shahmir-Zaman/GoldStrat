@@ -6,13 +6,7 @@ __pycache__/
 .venv/
 *.egg-info/
 
-# Large data files
-XAUUSD_M1.csv
 
-# Output files (generated at runtime)
-SMCGoldBOS.html
-trade_journal.csv
-trade_journal_Gold.csv
 
 # IDE
 .vscode/
