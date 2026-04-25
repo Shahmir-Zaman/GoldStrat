@@ -1,0 +1,355 @@
+# main.py — Backtesting.py Strategy class + execution + plotting
+#
+# Uses the signal-enriched DataFrame from strategy.py and executes
+# trades via backtesting.py with partial-close management:
+#   • 75 % of position closes at TP1
+#   • SL moves to breakeven on the remaining 25 %
+#   • 25 % runs to TP2
+
+from backtesting import Backtest, Strategy
+
+from config import StrategyConfig
+from data_loader import load_data
+from strategy import run_strategy
+
+
+# ─────────────────────────────────────────────────────────────────────
+#  Helper for backtesting.py indicator plotting
+# ─────────────────────────────────────────────────────────────────────
+
+def _passthrough(series):
+    """Identity function — backtesting.py requires a callable for self.I()."""
+    return series
+
+
+# ─────────────────────────────────────────────────────────────────────
+#  Backtesting.py Strategy
+# ─────────────────────────────────────────────────────────────────────
+
+class SMCGoldBOS(Strategy):
+    """
+    Bearish SMC strategy.
+
+    For each new BOS setup detected in the pre-computed signal columns,
+    the strategy:
+      1.  Places 4 limit-sell orders (2 entries × 2 portions each):
+            - Entry 1 (50 % fib)  →  75 % portion targeting TP1
+            - Entry 1 (50 % fib)  →  25 % portion targeting TP2
+            - Entry 2 (75 % fib)  →  75 % portion targeting TP1
+            - Entry 2 (75 % fib)  →  25 % portion targeting TP2
+      2.  When TP1 portions close, moves SL of the paired TP2 portions
+          to breakeven (the entry price).
+    """
+
+    # Class-level parameters (tunable from Backtest constructor or .optimize())
+    risk_pct = StrategyConfig().risk_pct
+    tp1_close_pct = StrategyConfig().tp1_close_pct
+
+    def init(self):
+        # ── Chart overlays ──────────────────────────────────────────
+        self.I(_passthrough, self.data.Last_Swing_High,
+               name="Swing High", overlay=True, color="#4A90D9")
+        self.I(_passthrough, self.data.Last_Swing_Low,
+               name="Swing Low", overlay=True, color="#9B59B6")
+
+        self.I(_passthrough, self.data.SL,
+               name="Stop Loss", overlay=True, color="#E74C3C")
+        self.I(_passthrough, self.data.Entry_1,
+               name="Entry_50", overlay=True, color="#2ECC71")
+        self.I(_passthrough, self.data.Entry_2,
+               name="Entry_75", overlay=True, color="#F39C12")
+        self.I(_passthrough, self.data.TP1,
+               name="TP1", overlay=True, color="#E67E22")
+        self.I(_passthrough, self.data.TP2,
+               name="TP2", overlay=True, color="#1ABC9C")
+
+        # ── Internal bookkeeping ────────────────────────────────────
+        self._last_bos_id = 0
+
+        # Maps a TP2-targeting trade → its entry price (for breakeven)
+        # We check closed trades each bar to trigger the SL move.
+        self._tp2_entry_prices: dict = {}  # trade_id → entry_price
+        self._tp1_trade_ids: set = set()
+        self._closed_tp1_count = 0
+
+    # ─────────────────────────────────────────────────────────────────
+    def next(self):
+        bos_id = int(self.data.BOS_ID[-1])
+        setup_active = bool(self.data.Setup_Active[-1])
+        direction = int(self.data.Direction[-1])
+
+        # ── 1. MANAGE EXISTING TRADES — breakeven after TP1 ────────
+        self._manage_breakeven()
+
+        # Initialize tracking vars safely
+        if not hasattr(self, '_last_entry_1'):
+            self._last_entry_1 = 0.0
+            self._bos_filled = False
+            self._expected_orders = 0
+
+        # ── 2. HANDLE SETUPS ───────────────────────────
+        # Note: We deliberately allow concurrent open trades. We merely check if 
+        # the CURRENT pending setup has already been filled to avoid replacing limit orders.
+        
+        if not setup_active:
+            # Setup invalidated or expired: always clear zombie entry limit orders
+            for order in self.orders:
+                if not getattr(order, 'is_contingent', False):
+                    order.cancel()
+            return
+            
+        if bos_id > 0:
+            sl_price = self.data.SL[-1]
+            entry_1 = self.data.Entry_1[-1]
+            entry_2 = self.data.Entry_2[-1]
+            tp1 = self.data.TP1[-1]
+            tp2 = self.data.TP2[-1]
+
+            if any(v != v for v in (sl_price, entry_1, entry_2, tp1, tp2)):
+                return
+
+            is_new_bos = (bos_id != self._last_bos_id)
+            fibs_changed = (abs(entry_1 - self._last_entry_1) > 0.0001)
+
+            place_orders = False
+
+            if is_new_bos:
+                self._last_bos_id = bos_id
+                self._last_entry_1 = entry_1
+                self._bos_filled = False
+                
+                # Clear any lingering entry orders from old setups
+                for order in self.orders:
+                    if not getattr(order, 'is_contingent', False):
+                        order.cancel()
+                place_orders = True
+
+            elif fibs_changed and not self._bos_filled:
+                self._last_entry_1 = entry_1
+                for order in self.orders:
+                    if not getattr(order, 'is_contingent', False):
+                        order.cancel()
+                place_orders = True
+
+            else:
+                # Monitor if orders filled
+                if not self._bos_filled:
+                    current_limit_orders = sum(1 for o in self.orders if not getattr(o, 'is_contingent', False))
+                    if current_limit_orders < self._expected_orders:
+                        self._bos_filled = True
+
+            # ── 3. PLACE LIMIT ORDERS ───────────────────────────────
+            if place_orders:
+                # ── Position sizing ─────────────────────────────────────
+                total_risk = self.equity * self.risk_pct
+                half_risk = total_risk / 2.0  # split equally between 2 entries
+
+                # Helper for Exness minimum contract sizing
+                step = StrategyConfig().internal_step_size
+                def _round_to_step(target_size: float) -> int:
+                    s = int((target_size // step) * step)
+                    return max(step, s) if target_size > 0 else 0
+
+                # Entry 1 sizes
+                dist_1 = abs(entry_1 - sl_price)
+                if dist_1 > 0:
+                    full_size_1 = half_risk / dist_1
+                    size_1_tp1 = _round_to_step(full_size_1 * self.tp1_close_pct)
+                    size_1_tp2 = _round_to_step(full_size_1 * (1 - self.tp1_close_pct))
+                else:
+                    size_1_tp1 = size_1_tp2 = 0
+
+                # Entry 2 sizes
+                dist_2 = abs(entry_2 - sl_price)
+                if dist_2 > 0:
+                    full_size_2 = half_risk / dist_2
+                    size_2_tp1 = _round_to_step(full_size_2 * self.tp1_close_pct)
+                    size_2_tp2 = _round_to_step(full_size_2 * (1 - self.tp1_close_pct))
+                else:
+                    size_2_tp1 = size_2_tp2 = 0
+
+                if direction == -1:
+                    # Entry 1 → TP1 (75 %)
+                    if size_1_tp1 > 0: self.sell(limit=entry_1, sl=sl_price, tp=tp1, size=size_1_tp1)
+                    # Entry 1 → TP2 (25 %)
+                    if size_1_tp2 > 0: self.sell(limit=entry_1, sl=sl_price, tp=tp2, size=size_1_tp2)
+                    # Entry 2 → TP1 (75 %)
+                    if size_2_tp1 > 0: self.sell(limit=entry_2, sl=sl_price, tp=tp1, size=size_2_tp1)
+                    # Entry 2 → TP2 (25 %)
+                    if size_2_tp2 > 0: self.sell(limit=entry_2, sl=sl_price, tp=tp2, size=size_2_tp2)
+                elif direction == 1:
+                    # Entry 1 → TP1 (75 %)
+                    if size_1_tp1 > 0: self.buy(limit=entry_1, sl=sl_price, tp=tp1, size=size_1_tp1)
+                    # Entry 1 → TP2 (25 %)
+                    if size_1_tp2 > 0: self.buy(limit=entry_1, sl=sl_price, tp=tp2, size=size_1_tp2)
+                    # Entry 2 → TP1 (75 %)
+                    if size_2_tp1 > 0: self.buy(limit=entry_2, sl=sl_price, tp=tp1, size=size_2_tp1)
+                    # Entry 2 → TP2 (25 %)
+                    if size_2_tp2 > 0: self.buy(limit=entry_2, sl=sl_price, tp=tp2, size=size_2_tp2)
+
+                self._expected_orders = sum(1 for s in [size_1_tp1, size_1_tp2, size_2_tp1, size_2_tp2] if s > 0)
+
+    # ─────────────────────────────────────────────────────────────────
+    def _manage_breakeven(self):
+        """
+        After a TP1-targeting trade closes in profit, move the SL of
+        every remaining open trade to its entry price (breakeven).
+
+        backtesting.py stores closed trades in `self.closed_trades`.
+        We compare the count to detect newly closed trades, then scan
+        open trades to adjust SL.
+        """
+        current_closed = len(self.closed_trades)
+        if current_closed > self._closed_tp1_count:
+            newly_closed = self.closed_trades[self._closed_tp1_count:]
+            self._closed_tp1_count = current_closed
+
+            # Find which entry prices just had a successful TP1 closed portion
+            breakeven_entries = set()
+            for ct in newly_closed:
+                if ct.is_short and ct.tp is not None and ct.exit_price <= ct.tp + 0.001:
+                    breakeven_entries.add((ct.entry_price, -1))
+                elif ct.is_long and ct.tp is not None and ct.exit_price >= ct.tp - 0.001:
+                    breakeven_entries.add((ct.entry_price, 1))
+
+            # Move SL to entry ONLY for open trades that share that entry price
+            for trade in self.trades:
+                if trade.is_short and (trade.entry_price, -1) in breakeven_entries:
+                    # Safely move SL to breakeven ONLY if price is currently advantageous
+                    if self.data.Close[-1] < trade.entry_price:
+                        trade.sl = trade.entry_price
+                elif trade.is_long and (trade.entry_price, 1) in breakeven_entries:
+                    if self.data.Close[-1] > trade.entry_price:
+                        trade.sl = trade.entry_price
+
+
+# ─────────────────────────────────────────────────────────────────────
+#  Main entry point
+# ─────────────────────────────────────────────────────────────────────
+
+def main():
+    config = StrategyConfig()
+
+    # ── Load data ───────────────────────────────────────────────────
+    print("=" * 60)
+    print("  SMC Gold BOS Strategy — Backtest")
+    print("=" * 60)
+    df = load_data(config)
+    
+    # ── Filter dates ────────────────────────────────────────────────
+    #df = df.loc['2026-01-01':'2026-02-28']
+    
+    print(f"Data loaded: {len(df)} candles  "
+          f"({df.index[0]}  to  {df.index[-1]})\n")
+
+    # ── Run strategy signal engine ──────────────────────────────────
+    processed = run_strategy(df, config)
+
+    # ── Backtest ────────────────────────────────────────────────────
+    print("\nRunning backtest ...")
+    bt = Backtest(
+        processed,
+        SMCGoldBOS,
+        cash=config.cash,
+        margin=1 / config.leverage,
+        commission=config.commission,
+        exclusive_orders=False,  # allow multiple concurrent orders
+    )
+
+    stats = bt.run()
+
+    # Scale stats backwards by 100 for display (excluding percentages)
+    display_stats = stats.copy()
+    for key in ['Equity Final [$]', 'Equity Peak [$]', 'Commissions [$]']:
+        if key in display_stats:
+            display_stats[key] = display_stats[key] / 100.0
+
+    print("\n" + "=" * 60)
+    print("  Backtest Results (Scaled 1:1)")
+    print("=" * 60)
+    print(display_stats)
+    print(display_stats._strategy)
+
+    # ── Export Trade Journal ────────────────────────────────────────
+    import pandas as pd
+    try:
+        trades_df = stats['_trades']
+        if not trades_df.empty:
+            trades_df = trades_df.copy()
+            
+            # 1. TradeID
+            trades_df['TradeID'] = trades_df.index + 1
+            
+            # 2. Type (Short or Long)
+            trades_df['Type'] = trades_df.apply(lambda row: 'Long' if row['Entry_Stop Loss'] < row['EntryPrice'] else 'Short', axis=1)
+            
+            # 3. BOS Point
+            def get_bos_time(entry_bar):
+                bos_id = processed['BOS_ID'].iloc[entry_bar]
+                if bos_id > 0:
+                    return (processed['BOS_ID'] == bos_id).idxmax()
+                return None
+                
+            trades_df['BOS_Occurred_At'] = trades_df['EntryBar'].apply(get_bos_time)
+            
+            # 4. Construct Journal DataFrame
+            base_journal = pd.DataFrame()
+            base_journal['Type'] = trades_df['Type']
+            base_journal['BOS_Occurred_At'] = trades_df['BOS_Occurred_At']
+            base_journal['Size'] = (trades_df['Size'].abs() / 100.0)
+            base_journal['Entry_Price'] = trades_df['EntryPrice']
+            base_journal['SL_Price'] = trades_df['Entry_Stop Loss']
+            base_journal['TP1_Price'] = trades_df['Entry_TP1']
+            base_journal['TP2_Price'] = trades_df['Entry_TP2']
+            base_journal['Risk_Amount_$'] = ((trades_df['Size'].abs() * (trades_df['EntryPrice'] - trades_df['Entry_Stop Loss']).abs()) / 100.0)
+            base_journal['PnL'] = (trades_df['PnL'] / 100.0)
+            base_journal['Fib_50_Price'] = trades_df['Entry_Entry_50']
+            base_journal['Fib_75_Price'] = trades_df['Entry_Entry_75']
+            
+            # 5. Condense dual ticket entries into a single Setup row
+            journal = base_journal.groupby(['BOS_Occurred_At', 'Entry_Price', 'Type'], as_index=False, dropna=False).agg({
+                'Size': 'sum',
+                'SL_Price': 'first',
+                'TP1_Price': 'first',
+                'TP2_Price': 'first',
+                'Risk_Amount_$': 'sum',
+                'PnL': 'sum',
+                'Fib_50_Price': 'first',
+                'Fib_75_Price': 'first'
+            })
+            
+            # Reorder columns & add SetupID
+            ordered_cols = ['Type', 'BOS_Occurred_At', 'Size', 'Entry_Price', 'SL_Price', 
+                            'TP1_Price', 'TP2_Price', 'Risk_Amount_$', 'PnL', 
+                            'Fib_50_Price', 'Fib_75_Price']
+            journal = journal[ordered_cols].sort_values('BOS_Occurred_At').reset_index(drop=True)
+            journal.insert(0, 'SetupID', journal.index + 1)
+            
+            # Clean floating math artifacts
+            journal['Size'] = journal['Size'].round(4)
+            journal['Risk_Amount_$'] = journal['Risk_Amount_$'].round(2)
+            journal['PnL'] = journal['PnL'].round(2)
+            
+            journal_path = "trade_journal.csv"
+            journal.to_csv(journal_path, index=False)
+            
+            print(f"\n[SUCCESS] Trade journal successfully saved to: {journal_path}")
+            print(f"Total trades logged: {len(journal)}")
+            print("Preview of last 3 trades:")
+            print(journal.tail(3))
+        else:
+            print("\n[INFO] Trade journal is empty. No trades logged.")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print(f"\n[ERROR] Could not save trade journal: {e}")
+
+    # ── Interactive chart ───────────────────────────────────────────
+    import os
+    plot_file = os.path.join(os.path.dirname(__file__), "SMCGoldBOS.html")
+    print(f"\nOpening interactive chart in browser (Saved to: {plot_file}) ...")
+    bt.plot(filename=plot_file, resample=True, superimpose=False)
+
+
+if __name__ == "__main__":
+    main()
