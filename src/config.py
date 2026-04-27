@@ -11,7 +11,7 @@ class StrategyConfig:
     asset: str = "GOLD"
 
     # ── Structure Detection ──────────────────────────────────────────
-    swing_length: int = 50          # Candles to look back/forward for swing detection
+    swing_length: int = 100         # Candles to look back/forward for swing detection
     require_sweep: bool = True      # Require liquidity sweep above prior high before BOS
 
     # ── Direction Bias ───────────────────────────────────────────────
@@ -56,10 +56,16 @@ class StrategyConfig:
     bos_body_ratio: float = 0.40    # BOS candle body must be >40% of its range (anti-doji)
 
     # ── Data Source ──────────────────────────────────────────────────
-    use_csv: bool = True
-    csv_path: str = r"C:\Users\sawee\Desktop\Personal Projects\Python\GoldStratClaude - Copy\XAUUSD_M1.csv"
+    use_csv: bool = False
+    csv_path: str = r"C:\Users\sawee\Desktop\Python\GoldStrat\data\XAUUSD_M1.csv"
     yf_period: str = "7d"
     yf_interval: str = "1m"
+
+    # ── MT5 Live Trading Configuration ───────────────────────────────
+    use_mt5_live: bool = True
+    mt5_symbol: str = "XAUUSDm"
+    mt5_magic_number: int = 20261337
+    mt5_lot_size: float = 0.01
 
     # ── Dynamically Set Asset-Specific Variables ─────────────────────
     yf_ticker: str = field(init=False)

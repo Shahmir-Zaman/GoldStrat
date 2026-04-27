@@ -330,7 +330,8 @@ def main():
             journal['Risk_Amount_$'] = journal['Risk_Amount_$'].round(2)
             journal['PnL'] = journal['PnL'].round(2)
             
-            journal_path = "trade_journal.csv"
+            import os
+            journal_path = os.path.join(os.path.dirname(__file__), "..", "outputs", "journals", "trade_journal.csv")
             journal.to_csv(journal_path, index=False)
             
             print(f"\n[SUCCESS] Trade journal successfully saved to: {journal_path}")
@@ -346,7 +347,7 @@ def main():
 
     # ── Interactive chart ───────────────────────────────────────────
     import os
-    plot_file = os.path.join(os.path.dirname(__file__), "SMCGoldBOS.html")
+    plot_file = os.path.join(os.path.dirname(__file__), "..", "outputs", "charts", "SMCGoldBOS.html")
     print(f"\nOpening interactive chart in browser (Saved to: {plot_file}) ...")
     bt.plot(filename=plot_file, resample=True, superimpose=False)
 

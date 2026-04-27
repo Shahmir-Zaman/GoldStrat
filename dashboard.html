@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GoldStrat Performance Dashboard</title>
+    <!-- Modern Google Font -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg: #0f172a;
+            --surface: #1e293b;
+            --text: #f8fafc;
+            --text-muted: #94a3b8;
+            --primary: #3b82f6;
+            --accent: #10b981;
+            --danger: #ef4444;
+            --border: #334155;
+            --glass: rgba(30, 41, 59, 0.7);
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: var(--bg);
+            background-image: 
+                radial-gradient(at 0% 0%, rgba(59, 130, 246, 0.15) 0px, transparent 50%),
+                radial-gradient(at 100% 0%, rgba(16, 185, 129, 0.15) 0px, transparent 50%);
+            background-attachment: fixed;
+            color: var(--text);
+            margin: 0;
+            padding: 40px 20px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        .container {
+            max-width: 1000px;
+            width: 100%;
+        }
+
+        h1 {
+            font-weight: 800;
+            font-size: 3rem;
+            margin-bottom: 10px;
+            text-align: center;
+            background: linear-gradient(135deg, #60a5fa, #34d399);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            letter-spacing: -1px;
+        }
+
+        p.subtitle {
+            text-align: center;
+            color: var(--text-muted);
+            margin-bottom: 50px;
+            font-size: 1.2rem;
+        }
+
+        .card {
+            background-color: var(--glass);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 40px;
+            margin-bottom: 40px;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3), 0 4px 6px -2px rgba(0, 0, 0, 0.15);
+            transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        .card:hover {
+            transform: translateY(-4px);
+            border-color: rgba(59, 130, 246, 0.5);
+        }
+
+        .card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 15px;
+            margin-bottom: 20px;
+        }
+
+        h2 {
+            margin: 0;
+            font-weight: 600;
+            color: #e2e8f0;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        h2::before {
+            content: '';
+            display: inline-block;
+            width: 4px;
+            height: 24px;
+            background: linear-gradient(to bottom, var(--primary), var(--accent));
+            border-radius: 2px;
+        }
+
+        /* Dropdown Styles */
+        select {
+            background-color: rgba(15, 23, 42, 0.8);
+            color: var(--text);
+            border: 1px solid var(--border);
+            padding: 8px 16px;
+            border-radius: 8px;
+            font-family: 'Inter', sans-serif;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+
+        select:focus {
+            border-color: var(--primary);
+        }
+
+        table {
+            width: 100%;
+            border-collapse: separate;
+            border-spacing: 0;
+            margin-top: 20px;
+        }
+
+        th, td {
+            padding: 16px;
+            text-align: left;
+            border-bottom: 1px solid var(--border);
+        }
+
+        th {
+            font-weight: 600;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            font-size: 0.85rem;
+            letter-spacing: 0.05em;
+        }
+
+        tr {
+            transition: background-color 0.2s;
+        }
+
+        tr:hover {
+            background-color: rgba(255, 255, 255, 0.03);
+        }
+
+        tr.highlight {
+            background-color: rgba(16, 185, 129, 0.1);
+        }
+
+        tr.highlight td:first-child {
+            border-left: 4px solid var(--accent);
+            border-top-left-radius: 4px;
+            border-bottom-left-radius: 4px;
+        }
+
+        .positive { color: var(--accent); font-weight: 600; }
+        .negative { color: var(--danger); font-weight: 600; }
+
+        img {
+            max-width: 100%;
+            height: auto;
+            border-radius: 8px;
+            margin-top: 30px;
+            border: 1px solid var(--border);
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.2);
+            transition: opacity 0.3s;
+        }
+
+        .metrics-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 20px;
+            margin-top: 30px;
+        }
+
+        .metric-box {
+            background-color: rgba(15, 23, 42, 0.5);
+            padding: 24px;
+            border-radius: 12px;
+            border: 1px solid var(--border);
+            text-align: center;
+            transition: transform 0.2s;
+        }
+        
+        .metric-box:hover {
+            transform: translateY(-2px);
+            border-color: rgba(255, 255, 255, 0.2);
+        }
+
+        .metric-value {
+            font-size: 2.2rem;
+            font-weight: 800;
+            color: var(--text);
+            margin: 10px 0;
+            text-shadow: 0 2px 10px rgba(0,0,0,0.5);
+            transition: color 0.3s;
+        }
+
+        .metric-label {
+            color: var(--text-muted);
+            font-size: 0.85rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            font-weight: 500;
+        }
+
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h1>GoldStrat Dashboard</h1>
+        <p class="subtitle">Backtest Optimization & Statistical Modeling (XAUUSD 1M)</p>
+
+        <!-- Swing Length Optimization Section -->
+        <div class="card">
+            <div class="card-header">
+                <h2>Swing Length Optimization</h2>
+            </div>
+            <p style="color: var(--text-muted); line-height: 1.6; margin-top: 0;">
+                Testing the strategy's performance across different lookback periods (10 to 100 candles). 
+                The sweet spot lies where Win Rate, Net Profit, and Profit Factor converge without excess trading noise.
+            </p>
+
+            <table>
+                <thead>
+                    <tr>
+                        <th>Swing Length</th>
+                        <th>Net Profit</th>
+                        <th>Win Rate</th>
+                        <th>Profit Factor</th>
+                        <th>Max Drawdown</th>
+                        <th>Total Trades</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr><td>10</td><td class="positive">$330.05</td><td>27.42%</td><td>1.28</td><td class="negative">-44.71%</td><td>62</td></tr>
+                    <tr><td>20</td><td class="negative">-$183.16</td><td>22.73%</td><td>0.65</td><td class="negative">-37.31%</td><td>44</td></tr>
+                    <tr><td>30</td><td class="negative">-$275.99</td><td>5.56%</td><td>0.06</td><td class="negative">-28.77%</td><td>18</td></tr>
+                    <tr><td>40</td><td class="positive">$147.74</td><td>30.00%</td><td>1.29</td><td class="negative">-19.77%</td><td>20</td></tr>
+                    
+                    <tr class="highlight">
+                        <td><strong>50</strong></td>
+                        <td class="positive"><strong>$319.99</strong></td>
+                        <td><strong>50.00%</strong></td>
+                        <td class="positive"><strong>3.26</strong></td>
+                        <td><strong>-13.35%</strong></td>
+                        <td><strong>12</strong></td>
+                    </tr>
+                    <tr class="highlight">
+                        <td><strong>60</strong></td>
+                        <td class="positive"><strong>$319.09</strong></td>
+                        <td><strong>50.00%</strong></td>
+                        <td class="positive"><strong>3.23</strong></td>
+                        <td><strong>-13.41%</strong></td>
+                        <td><strong>12</strong></td>
+                    </tr>
+
+                    <tr><td>70</td><td class="positive">$190.77</td><td>50.00%</td><td>2.49</td><td class="negative">-7.78%</td><td>8</td></tr>
+                    <tr><td>80</td><td class="positive">$155.42</td><td>40.00%</td><td>2.00</td><td class="negative">-10.51%</td><td>10</td></tr>
+                    <tr><td>90</td><td class="negative">-$127.81</td><td>21.43%</td><td>0.34</td><td class="negative">-21.94%</td><td>14</td></tr>
+                    <tr><td>100</td><td class="positive">$96.99</td><td>54.55%</td><td>2.70</td><td class="negative">-15.19%</td><td>11</td></tr>
+                </tbody>
+            </table>
+
+            <img src="outputs/charts/swing_length_optimization.png" alt="Optimization Graph showing Net Profit and Win Rate vs Swing Length">
+        </div>
+
+        <!-- Monte Carlo Section -->
+        <div class="card">
+            <div class="card-header">
+                <h2>Monte Carlo Simulation</h2>
+                <select id="swing-select">
+                    <option value="10">Swing Length: 10</option>
+                    <option value="20">Swing Length: 20</option>
+                    <option value="30">Swing Length: 30</option>
+                    <option value="40">Swing Length: 40</option>
+                    <option value="50" selected>Swing Length: 50 (Best)</option>
+                    <option value="60">Swing Length: 60</option>
+                    <option value="70">Swing Length: 70</option>
+                    <option value="80">Swing Length: 80</option>
+                    <option value="90">Swing Length: 90</option>
+                    <option value="100">Swing Length: 100</option>
+                </select>
+            </div>
+            <p style="color: var(--text-muted); line-height: 1.6; margin-top: 0;">
+                Projecting 1,000 alternative realities of the next 100 trades based on the strategy's 
+                historical PnL distribution. Toggle the swing length above to see how fragile or robust each configuration truly is.
+            </p>
+
+            <div class="metrics-grid">
+                <div class="metric-box">
+                    <div class="metric-label">Median Final Bal</div>
+                    <div class="metric-value" id="val-median" style="color: var(--primary);">$6,300.72</div>
+                </div>
+                <div class="metric-box">
+                    <div class="metric-label">Best 5% (Lucky)</div>
+                    <div class="metric-value" id="val-best" style="color: var(--accent);">$7,649.42</div>
+                </div>
+                <div class="metric-box">
+                    <div class="metric-label">Worst 5% (Unlucky)</div>
+                    <div class="metric-value" id="val-worst" style="color: var(--danger);">$5,040.58</div>
+                </div>
+                <div class="metric-box">
+                    <div class="metric-label">Risk of 50% Ruin</div>
+                    <div class="metric-value" id="val-ruin" style="color: var(--accent);">0.0%</div>
+                </div>
+            </div>
+
+            <img id="mc-image" src="outputs/charts/mc_swing_50.png" alt="Monte Carlo Equity Curves">
+        </div>
+
+    </div>
+
+    <script>
+        // Data injected from Python script output
+        const mcData = {
+            "10": { "median": 1989.98, "pct_5": 827.85, "pct_95": 3486.13, "risk_ruin": 7.7 },
+            "20": { "median": 158.89, "pct_5": -560.67, "pct_95": 947.4, "risk_ruin": 84.0 },
+            "30": { "median": -2080.11, "pct_5": -2513.86, "pct_95": -1578.66, "risk_ruin": 100.0 },
+            "40": { "median": 2491.02, "pct_5": 1276.19, "pct_95": 3655.94, "risk_ruin": 4.9 },
+            "50": { "median": 6300.72, "pct_5": 5040.58, "pct_95": 7649.42, "risk_ruin": 0.0 },
+            "60": { "median": 6280.27, "pct_5": 4927.0, "pct_95": 7606.36, "risk_ruin": 0.0 },
+            "70": { "median": 5759.64, "pct_5": 4170.09, "pct_95": 7449.62, "risk_ruin": 0.3 },
+            "80": { "median": 4077.87, "pct_5": 2509.55, "pct_95": 5564.04, "risk_ruin": 1.7 },
+            "90": { "median": -829.72, "pct_5": -1318.77, "pct_95": -336.54, "risk_ruin": 100.0 },
+            "100": { "median": 2603.1, "pct_5": 1787.87, "pct_95": 3420.18, "risk_ruin": 0.0 }
+        };
+
+        const formatMoney = (num) => {
+            return (num < 0 ? "-$" : "$") + Math.abs(num).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+        };
+
+        const updateDashboard = (slen) => {
+            const data = mcData[slen];
+            
+            // Update Image
+            const img = document.getElementById('mc-image');
+            img.style.opacity = '0.5';
+            setTimeout(() => {
+                img.src = `outputs/charts/mc_swing_${slen}.png`;
+                img.style.opacity = '1';
+            }, 150);
+
+            // Update Metrics
+            document.getElementById('val-median').textContent = formatMoney(data.median);
+            document.getElementById('val-median').style.color = data.median >= 1000 ? 'var(--primary)' : 'var(--danger)';
+
+            document.getElementById('val-best').textContent = formatMoney(data.pct_95);
+            document.getElementById('val-best').style.color = data.pct_95 >= 1000 ? 'var(--accent)' : 'var(--danger)';
+
+            document.getElementById('val-worst').textContent = formatMoney(data.pct_5);
+            document.getElementById('val-worst').style.color = data.pct_5 >= 1000 ? '#f59e0b' : 'var(--danger)';
+
+            document.getElementById('val-ruin').textContent = data.risk_ruin.toFixed(1) + '%';
+            if(data.risk_ruin === 0) {
+                document.getElementById('val-ruin').style.color = 'var(--accent)';
+            } else if(data.risk_ruin < 10) {
+                document.getElementById('val-ruin').style.color = '#f59e0b';
+            } else {
+                document.getElementById('val-ruin').style.color = 'var(--danger)';
+            }
+        };
+
+        document.getElementById('swing-select').addEventListener('change', (e) => {
+            updateDashboard(e.target.value);
+        });
+    </script>
+</body>
+</html>
