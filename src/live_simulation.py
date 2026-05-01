@@ -1,4 +1,6 @@
 import collections
+import json
+import os
 import numpy as np
 import pandas as pd
 from datetime import datetime
@@ -34,6 +36,48 @@ class LiveSMCBot:
         self.open_orders = False
         self.stats = {"swings_found": 0, "bos_detected": 0, "trades_triggered": 0}
 
+        # ── Dashboard state ──────────────────────────────────────────
+        self.chart_candles = collections.deque(maxlen=300)  # Last 300 candles for chart
+        self.recent_events = collections.deque(maxlen=50)   # Last 50 log events
+        self._state_file = os.path.join(
+            os.path.dirname(__file__), "..", "outputs", "live_state.json"
+        )
+
+    def _emit(self, message: str):
+        """Log a message and append to dashboard event feed."""
+        print(message)
+        self.recent_events.append({"time": datetime.now().strftime('%H:%M:%S'), "msg": message})
+
+    def _write_state(self, timestamp):
+        """Dump current bot state to JSON for the live dashboard."""
+        def _f(v):
+            return None if (v is None or (isinstance(v, float) and np.isnan(v))) else float(v)
+
+        candles = [
+            {"time": str(c["ts"]), "open": c["O"], "high": c["H"], "low": c["L"], "close": c["C"]}
+            for c in self.chart_candles
+        ]
+        fibs = {k: _f(v) for k, v in self.current_fibs.items()} if self.current_fibs else {}
+
+        state = {
+            "last_updated": str(timestamp),
+            "symbol": getattr(self.config, 'mt5_symbol', 'XAUUSDm'),
+            "swing_high": _f(self.last_sh),
+            "swing_low":  _f(self.last_sl),
+            "setup_active": self.setup_active,
+            "direction": self.direction,
+            "open_orders": self.open_orders,
+            "fibs": fibs,
+            "stats": self.stats,
+            "candles": candles,
+            "events": list(self.recent_events),
+        }
+        try:
+            with open(self._state_file, "w") as f:
+                json.dump(state, f)
+        except Exception:
+            pass  # Never crash the bot due to dashboard IO
+
     def _detect_sweep(self, direction: int) -> bool:
         """Check if the most recent swing swept the one before it."""
         if direction == -1:  # Bearish
@@ -45,43 +89,85 @@ class LiveSMCBot:
                 return False
             return self.last_sl < self.prior_sl
 
-    def on_candle(self, timestamp: datetime, open_price: float, high: float, low: float, close: float):
+    def on_candle(self, timestamp: datetime, open_price: float, high: float, low: float, close: float):  # noqa: E501
         """Processes exactly one candle as it arrives."""
         
-        # 1. Store candle in rolling buffer
+        # 1. Store candle in rolling buffers
         self.candle_buffer.append({"ts": timestamp, "O": open_price, "H": high, "L": low, "C": close})
+        self.chart_candles.append({"ts": timestamp, "O": open_price, "H": high, "L": low, "C": close})
         
         # 2. Check for newly confirmed swings (delayed by 'n' candles)
         if len(self.candle_buffer) == self.buffer_size:
             middle_idx = self.n
             middle_candle = self.candle_buffer[middle_idx]
-            
+
             highs = [c["H"] for c in self.candle_buffer]
-            lows = [c["L"] for c in self.candle_buffer]
-            
-            # Did the middle candle form a peak?
-            if middle_candle["H"] == max(highs):
-                if self.last_sh != middle_candle["H"]:  # Prevent duplicate logging
+            lows  = [c["L"] for c in self.candle_buffer]
+
+            left_highs  = highs[:middle_idx]
+            right_highs = highs[middle_idx + 1:]
+            left_lows   = lows[:middle_idx]
+            right_lows  = lows[middle_idx + 1:]
+
+            # LOCAL swing high: middle beats all n candles on BOTH sides (matches backtest)
+            if left_highs and right_highs and \
+               middle_candle["H"] >= max(left_highs) and \
+               middle_candle["H"] >= max(right_highs):
+                if self.last_sh != middle_candle["H"]:
                     self.prior_sh = self.last_sh
                     self.last_sh = middle_candle["H"]
-                    print(f"[{timestamp}] [SWING HIGH] Confirmed Swing High at {self.last_sh:.2f} (Occurred at {middle_candle['ts']})")
+                    self._emit(f"[{timestamp}] [SWING HIGH] Confirmed Swing High at {self.last_sh:.2f} (Occurred at {middle_candle['ts']})")
                     self.stats["swings_found"] += 1
-                    
-            # Did the middle candle form a trough?
-            if middle_candle["L"] == min(lows):
+
+            # LOCAL swing low: middle beats all n candles on BOTH sides (matches backtest)
+            if left_lows and right_lows and \
+               middle_candle["L"] <= min(left_lows) and \
+               middle_candle["L"] <= min(right_lows):
                 if self.last_sl != middle_candle["L"]:
                     self.prior_sl = self.last_sl
                     self.last_sl = middle_candle["L"]
-                    print(f"[{timestamp}] [SWING LOW] Confirmed Swing Low at {self.last_sl:.2f} (Occurred at {middle_candle['ts']})")
+                    self._emit(f"[{timestamp}] [SWING LOW] Confirmed Swing Low at {self.last_sl:.2f} (Occurred at {middle_candle['ts']})")
                     self.stats["swings_found"] += 1
+
+            # ── Fast-Track Swing Detection ──────────────────────────────────
+            # If price moves significantly (e.g. 2x min_bos) away from a potential 
+            # swing, we confirm it early (at fast_swing_n instead of n).
+            fast_n = self.config.fast_swing_n
+            fast_idx = self.buffer_size - 1 - fast_n
+            
+            if fast_idx > middle_idx:  # Only check candles newer than the standard middle
+                f_highs = highs[fast_idx - fast_n : fast_idx + fast_n + 1]
+                f_lows  = lows[fast_idx - fast_n : fast_idx + fast_n + 1]
+                f_candle = self.candle_buffer[fast_idx]
+                
+                # Check Fast Swing High
+                if f_candle["H"] == max(f_highs):
+                    dist = abs(self.candle_buffer[-1]["C"] - f_candle["H"])
+                    if dist >= (self.config.min_bos_move * self.config.fast_swing_mult):
+                        if self.last_sh != f_candle["H"]:
+                            self.prior_sh = self.last_sh
+                            self.last_sh = f_candle["H"]
+                            self._emit(f"[{timestamp}] [FAST SH] High-Velocity Swing High at {self.last_sh:.2f} (Occurred at {f_candle['ts']})")
+                            self.stats["swings_found"] += 1
+
+                # Check Fast Swing Low
+                if f_candle["L"] == min(f_lows):
+                    dist = abs(self.candle_buffer[-1]["C"] - f_candle["L"])
+                    if dist >= (self.config.min_bos_move * self.config.fast_swing_mult):
+                        if self.last_sl != f_candle["L"]:
+                            self.prior_sl = self.last_sl
+                            self.last_sl = f_candle["L"]
+                            self._emit(f"[{timestamp}] [FAST SL] High-Velocity Swing Low at {self.last_sl:.2f} (Occurred at {f_candle['ts']})")
+                            self.stats["swings_found"] += 1
 
         # 3. Time Window Check
         in_window = is_valid_time_window(timestamp, self.config)
         if not in_window:
             if self.setup_active:
-                print(f"[{timestamp}] [TIME] Time window closed. Invalidating active setup.")
+                self._emit(f"[{timestamp}] [TIME] Time window closed. Invalidating active setup.")
                 self.setup_active = False
                 self.open_orders = False
+            self._write_state(timestamp)
             return  # Skip processing BOS outside trading hours
 
         # We need at least one confirmed swing to check for BOS
@@ -95,9 +181,16 @@ class LiveSMCBot:
         if is_bearish_bos:
             if not self.config.require_sweep or self._detect_sweep(-1):
                 peak = self.last_sh
-                
+
+                # ── Doji / weak-candle filter (matches backtest bos_body_ratio) ──
+                candle_range = high - low
+                candle_body = abs(close - open_price)
+                weak_candle = candle_range > 0 and (candle_body / candle_range) < self.config.bos_body_ratio
+
+                if weak_candle:
+                    pass  # Skip — doji / indecision BOS candle
                 # Continuing existing breakout vs starting new one
-                if self.setup_active and self.direction == -1 and self.last_sl == self.last_broken_swing:
+                elif self.setup_active and self.direction == -1 and self.last_sl == self.last_broken_swing:
                     if low < self.current_extreme:
                         self.current_extreme = low
                         self.current_fibs = calculate_fib_levels(peak, self.current_extreme, self.config, -1)
@@ -114,7 +207,7 @@ class LiveSMCBot:
                         self.setup_active = True
                         self.open_orders = True
                         self.stats["bos_detected"] += 1
-                        
+
                         print(f"       -> Stop Loss: {self.current_fibs['StopLoss']:.2f}")
                         print(f"       -> Limit Sell (50%): {self.current_fibs['Entry_1']:.2f}")
                         print(f"       -> Limit Sell (75%): {self.current_fibs['Entry_2']:.2f}")
@@ -122,8 +215,15 @@ class LiveSMCBot:
         elif is_bullish_bos:
             if not self.config.require_sweep or self._detect_sweep(1):
                 trough = self.last_sl
-                
-                if self.setup_active and self.direction == 1 and self.last_sh == self.last_broken_swing:
+
+                # ── Doji / weak-candle filter (matches backtest bos_body_ratio) ──
+                candle_range = high - low
+                candle_body = abs(close - open_price)
+                weak_candle = candle_range > 0 and (candle_body / candle_range) < self.config.bos_body_ratio
+
+                if weak_candle:
+                    pass  # Skip — doji / indecision BOS candle
+                elif self.setup_active and self.direction == 1 and self.last_sh == self.last_broken_swing:
                     if high > self.current_extreme:
                         self.current_extreme = high
                         self.current_fibs = calculate_fib_levels(trough, self.current_extreme, self.config, 1)
@@ -140,7 +240,7 @@ class LiveSMCBot:
                         self.setup_active = True
                         self.open_orders = True
                         self.stats["bos_detected"] += 1
-                        
+
                         print(f"       -> Stop Loss: {self.current_fibs['StopLoss']:.2f}")
                         print(f"       -> Limit Buy (50%): {self.current_fibs['Entry_1']:.2f}")
                         print(f"       -> Limit Buy (75%): {self.current_fibs['Entry_2']:.2f}")
@@ -160,9 +260,12 @@ class LiveSMCBot:
                              (self.direction == 1 and low <= self.current_fibs["Entry_1"])
                 
                 if entry1_hit:
-                    print(f"[{timestamp}] [EXECUTION] Limit Order hit at {self.current_fibs['Entry_1']:.2f}! Trade is LIVE.")
-                    self.open_orders = False # Stop looking for initial entries for simplicity
+                    self._emit(f"[{timestamp}] [EXECUTION] Limit Order hit at {self.current_fibs['Entry_1']:.2f}! Trade is LIVE.")
+                    self.open_orders = False
                     self.stats["trades_triggered"] += 1
+
+        # 6. Write dashboard state every candle
+        self._write_state(timestamp)
 
 
 def main():

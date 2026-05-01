@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GoldStrat — Live Dashboard</title>
+  <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #0a0c10;
+      --surface:   #111520;
+      --border:    #1e2535;
+      --text:      #e2e8f0;
+      --muted:     #64748b;
+      --accent:    #3b82f6;
+      --green:     #22c55e;
+      --red:       #ef4444;
+      --yellow:    #f59e0b;
+      --purple:    #a855f7;
+    }
+
+    body {
+      font-family: 'Inter', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: grid;
+      grid-template-rows: 56px 1fr;
+      grid-template-columns: 1fr 320px;
+      gap: 0;
+      overflow: hidden;
+    }
+
+    /* ── Header ── */
+    header {
+      grid-column: 1 / -1;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      padding: 0 20px;
+      gap: 16px;
+    }
+    .logo { font-size: 18px; font-weight: 700; letter-spacing: -0.5px; }
+    .logo span { color: var(--yellow); }
+    .badge {
+      font-size: 11px; font-weight: 600; padding: 3px 8px;
+      border-radius: 4px; text-transform: uppercase; letter-spacing: 0.5px;
+    }
+    #status-badge { background: #1e3a2f; color: var(--green); }
+    #status-badge.offline { background: #3a1e1e; color: var(--red); }
+    .spacer { flex: 1; }
+    #last-update { font-size: 12px; color: var(--muted); font-family: 'JetBrains Mono', monospace; }
+
+    /* ── Chart area ── */
+    #chart-wrap {
+      background: var(--bg);
+      border-right: 1px solid var(--border);
+      position: relative;
+      overflow: hidden;
+    }
+    #chart { width: 100%; height: 100%; }
+
+    /* ── Sidebar ── */
+    aside {
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+
+    .panel {
+      border-bottom: 1px solid var(--border);
+      padding: 14px 16px;
+    }
+    .panel-title {
+      font-size: 10px; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 1px; color: var(--muted); margin-bottom: 10px;
+    }
+
+    /* Setup status card */
+    #setup-card {
+      border-radius: 8px; padding: 12px 14px;
+      background: #1e2535;
+      transition: background 0.3s;
+    }
+    #setup-card.active-long  { background: #0f2a1a; border: 1px solid #22c55e40; }
+    #setup-card.active-short { background: #2a0f0f; border: 1px solid #ef444440; }
+    #setup-card.inactive     { background: #1a1e2a; border: 1px solid var(--border); }
+    #setup-label {
+      font-size: 13px; font-weight: 700; margin-bottom: 4px;
+    }
+    #setup-sub { font-size: 11px; color: var(--muted); }
+
+    /* Stat rows */
+    .stat-row {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 5px 0; font-size: 13px;
+      border-bottom: 1px solid #1a1f2e;
+    }
+    .stat-row:last-child { border-bottom: none; }
+    .stat-label { color: var(--muted); }
+    .stat-value { font-family: 'JetBrains Mono', monospace; font-size: 12px; font-weight: 500; }
+    .green { color: var(--green); }
+    .red   { color: var(--red); }
+    .yellow { color: var(--yellow); }
+    .purple { color: var(--purple); }
+    .blue  { color: var(--accent); }
+
+    /* Fib table */
+    .fib-row {
+      display: flex; justify-content: space-between;
+      padding: 4px 8px; border-radius: 4px; font-size: 12px;
+      margin-bottom: 2px;
+    }
+    .fib-sl   { background: #2a0f0f55; color: #ef4444; }
+    .fib-e1   { background: #2a1f0055; color: #f59e0b; }
+    .fib-e2   { background: #2a2a0055; color: #eab308; }
+    .fib-tp1  { background: #0f2a1555; color: #4ade80; }
+    .fib-tp2  { background: #0f1a2a55; color: #60a5fa; }
+
+    /* Events log */
+    #events-log {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 16px;
+      display: flex;
+      flex-direction: column-reverse;
+      gap: 4px;
+    }
+    .event-item {
+      display: flex; gap: 8px; font-size: 11px;
+      padding: 5px 8px; border-radius: 5px;
+      background: #0d111a;
+      animation: fadeIn 0.3s ease;
+    }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; } }
+    .event-time { color: var(--muted); font-family: 'JetBrains Mono', monospace; white-space: nowrap; }
+    .event-msg { color: var(--text); line-height: 1.4; word-break: break-word; }
+    .event-item.bos    { border-left: 3px solid var(--yellow); }
+    .event-item.swing  { border-left: 3px solid var(--purple); }
+    .event-item.exec   { border-left: 3px solid var(--green); }
+    .event-item.time   { border-left: 3px solid var(--muted); }
+    .event-item.update { border-left: 3px solid var(--accent); }
+
+    /* Counters */
+    .counters { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    .counter-box {
+      background: #0d111a; border-radius: 6px; padding: 10px;
+      text-align: center; border: 1px solid var(--border);
+    }
+    .counter-num { font-size: 20px; font-weight: 700; font-family: 'JetBrains Mono', monospace; }
+    .counter-lbl { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; margin-top: 2px; }
+
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="logo">Gold<span>Strat</span></div>
+  <div class="badge" id="status-badge">● LIVE</div>
+  <div class="spacer"></div>
+  <div id="last-update">Waiting for data...</div>
+</header>
+
+<div id="chart-wrap">
+  <div id="chart"></div>
+</div>
+
+<aside>
+
+  <!-- Setup Status -->
+  <div class="panel">
+    <div class="panel-title">Current Setup</div>
+    <div id="setup-card" class="inactive">
+      <div id="setup-label">No Active Setup</div>
+      <div id="setup-sub">Waiting for BOS signal...</div>
+    </div>
+  </div>
+
+  <!-- Swing Levels -->
+  <div class="panel">
+    <div class="panel-title">Market Structure</div>
+    <div class="stat-row">
+      <span class="stat-label">Swing High</span>
+      <span class="stat-value green" id="val-sh">—</span>
+    </div>
+    <div class="stat-row">
+      <span class="stat-label">Swing Low</span>
+      <span class="stat-value red" id="val-sl">—</span>
+    </div>
+  </div>
+
+  <!-- Fib Levels -->
+  <div class="panel" id="fib-panel">
+    <div class="panel-title">Setup Levels</div>
+    <div id="fib-levels">
+      <div style="color:var(--muted); font-size:12px;">No active setup</div>
+    </div>
+  </div>
+
+  <!-- Stats -->
+  <div class="panel">
+    <div class="panel-title">Session Stats</div>
+    <div class="counters">
+      <div class="counter-box">
+        <div class="counter-num purple" id="cnt-swings">0</div>
+        <div class="counter-lbl">Swings</div>
+      </div>
+      <div class="counter-box">
+        <div class="counter-num yellow" id="cnt-bos">0</div>
+        <div class="counter-lbl">BOS</div>
+      </div>
+      <div class="counter-box">
+        <div class="counter-num green" id="cnt-trades">0</div>
+        <div class="counter-lbl">Trades</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Events -->
+  <div class="panel-title" style="padding: 14px 16px 4px; font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:1px; color:var(--muted);">Event Log</div>
+  <div id="events-log">
+    <div class="event-item"><span class="event-msg" style="color:var(--muted);">Waiting for live bot data...</span></div>
+  </div>
+
+</aside>
+
+<script>
+  const API = 'http://localhost:8765/live_state.json';
+  const POLL_MS = 2000;
+
+  // ── Chart setup ──────────────────────────────────────────────────
+  const chartEl = document.getElementById('chart');
+  const chart = LightweightCharts.createChart(chartEl, {
+    layout: { background: { color: '#0a0c10' }, textColor: '#94a3b8' },
+    grid: { vertLines: { color: '#111520' }, horzLines: { color: '#111520' } },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+    rightPriceScale: { borderColor: '#1e2535' },
+    timeScale: { borderColor: '#1e2535', timeVisible: true, secondsVisible: false },
+    width: chartEl.parentElement.clientWidth,
+    height: chartEl.parentElement.clientHeight,
+  });
+
+  const candleSeries = chart.addCandlestickSeries({
+    upColor: '#22c55e', downColor: '#ef4444',
+    borderUpColor: '#22c55e', borderDownColor: '#ef4444',
+    wickUpColor: '#22c55e', wickDownColor: '#ef4444',
+  });
+
+  // Horizontal lines for levels
+  let shLine   = null, slLine   = null;
+  let slFibLine = null, e1Line = null, e2Line = null, tp1Line = null, tp2Line = null;
+
+  function removeLine(series) { if (series) { try { chart.removeSeries(series); } catch(e){} } }
+
+  function addHLine(price, color, title, style = LightweightCharts.LineStyle.Dashed) {
+    const s = chart.addLineSeries({
+      color, lineWidth: 1, lineStyle: style,
+      priceLineVisible: false, lastValueVisible: true,
+      title,
+    });
+    s.setData([{ time: 0, value: price }]);
+    // Workaround: set a flat line across the visible range
+    return s;
+  }
+
+  function makePriceLine(series, price, color, title) {
+    return series.createPriceLine({ price, color, lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title });
+  }
+
+  // We'll use price lines on the candle series instead (simpler)
+  let priceLines = [];
+  function clearPriceLines() {
+    priceLines.forEach(pl => { try { candleSeries.removePriceLine(pl); } catch(e){} });
+    priceLines = [];
+  }
+  function addPriceLine(price, color, title) {
+    if (!price) return;
+    const pl = candleSeries.createPriceLine({ price, color, lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title });
+    priceLines.push(pl);
+  }
+
+  // ── Data rendering ────────────────────────────────────────────────
+  let lastCandles = [];
+  let lastEventCount = -1;
+
+  function toTimestamp(str) {
+    // Convert "2026-04-28 16:09:00" or ISO to unix seconds
+    const d = new Date(str.replace(' ', 'T'));
+    return Math.floor(d.getTime() / 1000);
+  }
+
+  function renderCandles(candles) {
+    if (!candles || candles.length === 0) return;
+    const data = candles.map(c => ({
+      time: toTimestamp(c.time),
+      open: c.open, high: c.high, low: c.low, close: c.close
+    })).sort((a, b) => a.time - b.time);
+    candleSeries.setData(data);
+  }
+
+  function renderLevels(state) {
+    clearPriceLines();
+    if (state.swing_high) addPriceLine(state.swing_high, '#a855f750', 'SH');
+    if (state.swing_low)  addPriceLine(state.swing_low,  '#a855f750', 'SL');
+    if (state.setup_active && state.fibs) {
+      const f = state.fibs;
+      const pending = state.open_orders;
+      // Entry lines: bright when pending, dimmed when filled
+      const e1Color = pending ? '#f59e0b' : '#78716c';
+      const e2Color = pending ? '#eab308' : '#78716c';
+      const e1Label = pending ? '⏳ E1 50%' : '✅ E1 (filled)';
+      const e2Label = pending ? '⏳ E2 75%' : '✅ E2';
+      if (f.StopLoss) addPriceLine(f.StopLoss, '#ef4444', '🛑 SL');
+      if (f.Entry_1)  addPriceLine(f.Entry_1,  e1Color,  e1Label);
+      if (f.Entry_2)  addPriceLine(f.Entry_2,  e2Color,  e2Label);
+      if (f.TP1)      addPriceLine(f.TP1,       '#4ade80', '🎯 TP1');
+      if (f.TP2)      addPriceLine(f.TP2,       '#60a5fa', '🎯 TP2');
+    }
+  }
+
+  function renderSidebar(state) {
+    // Setup card
+    const card = document.getElementById('setup-card');
+    const label = document.getElementById('setup-label');
+    const sub   = document.getElementById('setup-sub');
+    card.className = '';
+    if (state.setup_active) {
+      if (state.direction === 1) {
+        card.classList.add('active-long');
+        label.innerHTML = '🟢 BULLISH SETUP ACTIVE';
+        label.style.color = '#22c55e';
+      } else {
+        card.classList.add('active-short');
+        label.innerHTML = '🔴 BEARISH SETUP ACTIVE';
+        label.style.color = '#ef4444';
+      }
+      sub.textContent = state.open_orders ? 'Pending Limit Orders Placed' : 'Entry Hit — Trade Live!';
+    } else {
+      card.classList.add('inactive');
+      label.innerHTML = 'No Active Setup';
+      label.style.color = '#e2e8f0';
+      sub.textContent = 'Waiting for BOS signal...';
+    }
+
+    // Swing levels
+    document.getElementById('val-sh').textContent = state.swing_high ? state.swing_high.toFixed(2) : '—';
+    document.getElementById('val-sl').textContent = state.swing_low  ? state.swing_low.toFixed(2)  : '—';
+
+    // Fib levels
+    const fibEl = document.getElementById('fib-levels');
+    if (state.setup_active && state.fibs && Object.keys(state.fibs).length > 0) {
+      const f = state.fibs;
+      fibEl.innerHTML = `
+        ${f.StopLoss ? `<div class="fib-row fib-sl"><span>Stop Loss</span><span>${f.StopLoss.toFixed(2)}</span></div>` : ''}
+        ${f.Entry_2  ? `<div class="fib-row fib-e2"><span>Entry 2 (75%)</span><span>${f.Entry_2.toFixed(2)}</span></div>` : ''}
+        ${f.Entry_1  ? `<div class="fib-row fib-e1"><span>Entry 1 (50%)</span><span>${f.Entry_1.toFixed(2)}</span></div>` : ''}
+        ${f.TP1      ? `<div class="fib-row fib-tp1"><span>Take Profit 1</span><span>${f.TP1.toFixed(2)}</span></div>` : ''}
+        ${f.TP2      ? `<div class="fib-row fib-tp2"><span>Take Profit 2</span><span>${f.TP2.toFixed(2)}</span></div>` : ''}
+      `;
+    } else {
+      fibEl.innerHTML = '<div style="color:var(--muted);font-size:12px;">No active setup</div>';
+    }
+
+    // Stats
+    if (state.stats) {
+      document.getElementById('cnt-swings').textContent = state.stats.swings_found || 0;
+      document.getElementById('cnt-bos').textContent    = state.stats.bos_detected  || 0;
+      document.getElementById('cnt-trades').textContent = state.stats.trades_triggered || 0;
+    }
+
+    // Events log — only rebuild if new events arrived
+    if (state.events && state.events.length !== lastEventCount) {
+      lastEventCount = state.events.length;
+      const log = document.getElementById('events-log');
+      log.innerHTML = [...state.events].reverse().map(e => {
+        let cls = '';
+        const m = e.msg || '';
+        if (m.includes('[BOS]'))       cls = 'bos';
+        else if (m.includes('[SWING]')) cls = 'swing';
+        else if (m.includes('[EXEC'))   cls = 'exec';
+        else if (m.includes('[TIME]'))  cls = 'time';
+        else if (m.includes('[UPDAT'))  cls = 'update';
+        return `<div class="event-item ${cls}"><span class="event-time">${e.time}</span><span class="event-msg">${m}</span></div>`;
+      }).join('');
+    }
+
+    // Last update
+    document.getElementById('last-update').textContent = 'Updated: ' + state.last_updated;
+  }
+
+  // ── Poll loop ─────────────────────────────────────────────────────
+  let offline = false;
+
+  async function poll() {
+    try {
+      const res = await fetch(API + '?t=' + Date.now());
+      if (!res.ok) throw new Error('Not found');
+      const state = await res.json();
+
+      if (offline) {
+        document.getElementById('status-badge').textContent = '● LIVE';
+        document.getElementById('status-badge').classList.remove('offline');
+        offline = false;
+      }
+
+      renderCandles(state.candles);
+      renderLevels(state);
+      renderSidebar(state);
+
+    } catch(e) {
+      if (!offline) {
+        document.getElementById('status-badge').textContent = '● OFFLINE';
+        document.getElementById('status-badge').classList.add('offline');
+        document.getElementById('last-update').textContent = 'Bot not running';
+        offline = true;
+      }
+    }
+    setTimeout(poll, POLL_MS);
+  }
+
+  // ── Resize handler ───────────────────────────────────────────────
+  new ResizeObserver(() => {
+    chart.applyOptions({
+      width: chartEl.parentElement.clientWidth,
+      height: chartEl.parentElement.clientHeight,
+    });
+  }).observe(chartEl.parentElement);
+
+  poll();
+</script>
+</body>
+</html>

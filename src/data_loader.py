@@ -77,9 +77,14 @@ def load_from_csv(config: StrategyConfig) -> pd.DataFrame:
             df = pd.read_csv(path, sep="\t")
 
     # ── Normalise column names ──────────────────────────────────────
+    # Combine MT5 <DATE> and <TIME> columns into a single Datetime column
+    if '<DATE>' in df.columns and '<TIME>' in df.columns:
+        df['Datetime'] = pd.to_datetime(df['<DATE>'] + ' ' + df['<TIME>'])
+        df.drop(['<DATE>', '<TIME>'], axis=1, inplace=True)
+
     col_map = {}
     for col in df.columns:
-        cl = str(col).strip().lower()
+        cl = str(col).strip().lower().replace('<', '').replace('>', '')
         if cl in ("open",):
             col_map[col] = "Open"
         elif cl in ("high",):
@@ -88,10 +93,12 @@ def load_from_csv(config: StrategyConfig) -> pd.DataFrame:
             col_map[col] = "Low"
         elif cl in ("close",):
             col_map[col] = "Close"
-        elif cl in ("volume", "vol"):
-            col_map[col] = "Volume"
+        elif cl in ("volume", "vol", "tickvol"):
+            if "Volume" not in col_map.values():   # prevent duplicate mapping
+                col_map[col] = "Volume"
         elif cl in ("time", "datetime", "date", "timestamp"):
-            col_map[col] = "Datetime"
+            if "Datetime" not in col_map.values():
+                col_map[col] = "Datetime"
 
     df.rename(columns=col_map, inplace=True)
 
@@ -113,6 +120,46 @@ def load_from_csv(config: StrategyConfig) -> pd.DataFrame:
     return _normalise(df)
 
 
+def load_from_mt5(config: StrategyConfig) -> pd.DataFrame:
+    """
+    Fetch the last X candles directly from the MT5 terminal.
+    Ensures 100% parity between backtest and live data.
+    """
+    try:
+        import MetaTrader5 as mt5
+    except ImportError:
+        print("ERROR: MetaTrader5 is not installed. Run: pip install MetaTrader5")
+        sys.exit(1)
+
+    if not mt5.initialize():
+        print(f"ERROR: mt5.initialize() failed, error code = {mt5.last_error()}")
+        sys.exit(1)
+
+    print(f"Fetching last {config.backtest_history_candles} M1 candles from MT5 for {config.mt5_symbol}...")
+    rates = mt5.copy_rates_from_pos(config.mt5_symbol, mt5.TIMEFRAME_M1, 0, config.backtest_history_candles)
+    
+    if rates is None or len(rates) == 0:
+        print(f"ERROR: Failed to fetch data from MT5 for {config.mt5_symbol}.")
+        mt5.shutdown()
+        sys.exit(1)
+
+    df = pd.DataFrame(rates)
+    df['time'] = pd.to_datetime(df['time'], unit='s')
+    df.set_index('time', inplace=True)
+    
+    # Map MT5 columns to standard names
+    df.rename(columns={
+        'open': 'Open',
+        'high': 'High',
+        'low': 'Low',
+        'close': 'Close',
+        'tick_volume': 'Volume'
+    }, inplace=True)
+
+    mt5.shutdown()
+    return _normalise(df)
+
+
 def _normalise(df: pd.DataFrame) -> pd.DataFrame:
     """Ensure consistent column order and datetime index."""
     required = ["Open", "High", "Low", "Close", "Volume"]
@@ -131,6 +178,8 @@ def _normalise(df: pd.DataFrame) -> pd.DataFrame:
 
 def load_data(config: StrategyConfig) -> pd.DataFrame:
     """Router — picks the right loader based on config."""
+    if config.use_mt5_data:
+        return load_from_mt5(config)
     if config.use_csv:
         return load_from_csv(config)
     return load_from_yfinance(config)

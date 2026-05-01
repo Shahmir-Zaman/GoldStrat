@@ -237,7 +237,8 @@ def main():
     df = load_data(config)
     
     # ── Filter dates ────────────────────────────────────────────────
-    #df = df.loc['2026-01-01':'2026-02-28']
+    # Only use data from 13th Feb onwards
+    df = df.loc['2026-02-13':]
     
     print(f"Data loaded: {len(df)} candles  "
           f"({df.index[0]}  to  {df.index[-1]})\n")

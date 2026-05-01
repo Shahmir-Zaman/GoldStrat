@@ -11,7 +11,7 @@ class StrategyConfig:
     asset: str = "GOLD"
 
     # ── Structure Detection ──────────────────────────────────────────
-    swing_length: int = 100         # Candles to look back/forward for swing detection
+    swing_length: int = 50       # Candles to look back/forward for swing detection
     require_sweep: bool = True      # Require liquidity sweep above prior high before BOS
 
     # ── Direction Bias ───────────────────────────────────────────────
@@ -42,22 +42,27 @@ class StrategyConfig:
 
     # ── Time Windows (US Eastern) ────────────────────────────────────
     # Legacy single-window (used as fallback if session_windows is empty)
-    trading_start_hour: int = 9     # 9 am ET
-    trading_end_hour: int = 21      # 9 pm ET
+    trading_start_hour: int = 0     # No time constraint
+    trading_end_hour: int = 24      # Trade 24/7
     timezone: str = "US/Eastern"
 
     # ── Session Filter ───────────────────────────────────────────────
-    # Precise high-probability windows: London Open + NY Open
-    # Each tuple is (start_hour, end_hour) in US/Eastern time
-    # Set to empty list [] to fall back to the legacy single window above
-    session_windows: list = None    # e.g. [(2, 5), (8, 11)]
+    # Converted from MT5 server time (UTC+0) to US/Eastern (EDT):
+    #   Morning   9am–11am UTC  →  5am–7am ET
+    #   Afternoon 11am–3pm UTC  →  7am–11am ET  (merges with Morning → 5am–11am ET)
+    #   Evening   5pm–7pm UTC   →  1pm–3pm ET
+    session_windows: list = None  # [(5, 11), (13, 15)]
 
     # ── Entry Quality Filters ────────────────────────────────────────
     bos_body_ratio: float = 0.40    # BOS candle body must be >40% of its range (anti-doji)
+    fast_swing_n: int = 15          # Faster confirmation window (in candles)
+    fast_swing_mult: float = 2.0    # Distance multiplier (2.0x min_bos_move)
 
     # ── Data Source ──────────────────────────────────────────────────
+    use_mt5_data: bool = False     # Pull data directly from MT5 terminal for backtest
     use_csv: bool = False
-    csv_path: str = r"C:\Users\sawee\Desktop\Python\GoldStrat\data\XAUUSD_M1.csv"
+    csv_path: str = r"C:\Users\sawee\Desktop\Python\GoldStrat\data\XAUUSDm_M1_202601140427_202604280737.csv"
+    backtest_history_candles: int = 100000
     yf_period: str = "7d"
     yf_interval: str = "1m"
 
@@ -65,7 +70,7 @@ class StrategyConfig:
     use_mt5_live: bool = True
     mt5_symbol: str = "XAUUSDm"
     mt5_magic_number: int = 20261337
-    mt5_lot_size: float = 0.01
+    mt5_lot_size: float = 0.1
 
     # ── Dynamically Set Asset-Specific Variables ─────────────────────
     yf_ticker: str = field(init=False)
@@ -76,19 +81,14 @@ class StrategyConfig:
 
     def __post_init__(self):
         if self.session_windows is None:
-            # Best working windows (US Eastern):
-            #   Morning   : 9am  – 11am
-            #   Afternoon : 11am – 3pm
-            #   Late Aft  : 3pm  – 7pm
-            #   Evening   : 7pm  – 9pm
-            #   (All contiguous — no dead zones between 9am and 9pm)
-            self.session_windows = [(9, 21)]
+            # Default to 24/7 if no specific windows are set
+            self.session_windows = [(0, 24)]
         if self.asset.upper() == "GOLD":
             self.yf_ticker = "GC=F"
-            self.min_bos_move = 8.0
-            self.risk_pct = 0.05         # 5% risk per setup
-            self.cash = 100000.0         # $1000 real money base
-            self.internal_step_size = 100 # Exness Gold 0.01 lot = 1 oz = 100 internal
+            self.min_bos_move = 2.0      # Relaxed: catch smaller structural shifts
+            self.risk_pct = 0.10         # 10% risk per setup (1,000 cents)
+            self.cash = 10000.0          # $100 Cent Account (10,000 cents)
+            self.internal_step_size = 100 # 0.01 lot = 100 internal units
         elif self.asset.upper() == "SILVER":
             self.yf_ticker = "SI=F"
             self.min_bos_move = 0.08

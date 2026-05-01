@@ -1,220 +1,186 @@
 import time
 import pandas as pd
-from datetime import datetime, timedelta
-import pytz
-
-try:
-    import MetaTrader5 as mt5
-except ImportError:
-    print("MetaTrader5 package not found. Did you run pip install MetaTrader5?")
-    exit()
-
+from datetime import datetime
+import MetaTrader5 as mt5
 from config import StrategyConfig
 from live_simulation import LiveSMCBot
+from strategy import is_valid_time_window, calculate_fib_levels
 
-def cancel_pending_orders(tickets):
-    """Cancel MT5 pending orders given their ticket numbers."""
-    if not tickets:
-        return
-    for ticket in tickets:
-        request = {
-            "action": mt5.TRADE_ACTION_REMOVE,
-            "order": ticket,
-        }
-        result = mt5.order_send(request)
-        if result.retcode != mt5.TRADE_RETCODE_DONE:
-            print(f"[MT5] Failed to cancel order {ticket}: {result.comment}")
-        else:
-            print(f"[MT5] Cancelled pending order {ticket}")
+def cancel_all_magic_orders(config):
+    orders = mt5.orders_get(symbol=config.mt5_symbol)
+    if orders:
+        for o in orders:
+            if o.magic == config.mt5_magic_number:
+                mt5.order_send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
 
-def place_pending_orders(bot, config):
-    """Place pending limit orders on MT5 based on current bot fibs."""
+def calculate_dynamic_lot_size(config, entry_price, sl_price):
+    """Calculates lot size based on account equity, risk %, and SL distance."""
+    account_info = mt5.account_info()
+    if account_info is None:
+        return 0.01
+    
+    # 1. Total amount to risk (e.g. 10% of 10,000 cents = 1,000 cents)
+    risk_amount = account_info.equity * config.risk_pct
+    
+    # 2. Distance to SL in points (e.g. $2.00 move = 200 points on 2-digit gold)
+    sl_dist = abs(entry_price - sl_price)
+    if sl_dist == 0: return 0.01
+
+    # 3. Get symbol info for tick value
+    # For gold, 1 lot usually means $1.00 profit per $1.00 move (1.0 tick value)
     symbol_info = mt5.symbol_info(config.mt5_symbol)
-    if symbol_info is None:
-        print(f"[MT5] Symbol {config.mt5_symbol} not found")
-        return []
+    if symbol_info is None: return 0.01
     
-    if not symbol_info.visible:
-        if not mt5.symbol_select(config.mt5_symbol, True):
-            print(f"[MT5] Failed to select symbol {config.mt5_symbol}")
-            return []
+    # Formula: Risk / (SL Distance * Tick Value)
+    # We divide by 2 because we open TWO orders (Entry 1 and Entry 2) 
+    # to share the total 10% risk.
+    raw_lot = (risk_amount / 2.0) / (sl_dist * 100.0) # Assuming 1 lot = $100 per $1 move
+    
+    # Round to 0.01 and clamp between min/max
+    lot = round(raw_lot, 2)
+    return max(0.01, min(lot, 5.0)) # Hard cap at 5.0 lots for safety
 
-    direction = bot.direction
+def place_setup_orders(bot, config):
     fibs = bot.current_fibs
+    order_type = mt5.ORDER_TYPE_BUY_LIMIT if bot.direction == 1 else mt5.ORDER_TYPE_SELL_LIMIT
     
-    e1 = fibs["Entry_1"]
-    e2 = fibs["Entry_2"]
-    sl = fibs["StopLoss"]
-    tp1 = fibs["TP1"]
-    tp2 = fibs["TP2"]
-    
-    # We place two orders: one at Entry 1 (TP1) and one at Entry 2 (TP2)
-    # The config.mt5_lot_size will be used for both.
-    volume = float(config.mt5_lot_size)
-    
-    if direction == 1:
-        order_type = mt5.ORDER_TYPE_BUY_LIMIT
-    else:
-        order_type = mt5.ORDER_TYPE_SELL_LIMIT
-        
+    # Calculate volume dynamically for this specific SL distance
+    volume = calculate_dynamic_lot_size(config, fibs["Entry_1"], fibs["StopLoss"])
+    print(f"[MT5] Risking {config.risk_pct*100}% | Calculated Lot Size: {volume}")
+
     tickets = []
-    
-    # Order 1
-    req1 = {
-        "action": mt5.TRADE_ACTION_PENDING,
-        "symbol": config.mt5_symbol,
-        "volume": volume,
-        "type": order_type,
-        "price": e1,
-        "sl": sl,
-        "tp": tp1,
-        "deviation": 20,
-        "magic": config.mt5_magic_number,
-        "comment": "GoldStrat E1",
-        "type_time": mt5.ORDER_TIME_GTC,
-        "type_filling": mt5.ORDER_FILLING_RETURN,
-    }
-    
-    res1 = mt5.order_send(req1)
-    if res1.retcode != mt5.TRADE_RETCODE_DONE:
-        print(f"[MT5 ERROR] E1 Order failed: {res1.comment} | retcode={res1.retcode}")
-    else:
-        print(f"[MT5] Placed E1 Limit Order at {e1:.2f} (Ticket: {res1.order})")
-        tickets.append(res1.order)
-        
-    # Order 2
-    req2 = {
-        "action": mt5.TRADE_ACTION_PENDING,
-        "symbol": config.mt5_symbol,
-        "volume": volume,
-        "type": order_type,
-        "price": e2,
-        "sl": sl,
-        "tp": tp2,
-        "deviation": 20,
-        "magic": config.mt5_magic_number,
-        "comment": "GoldStrat E2",
-        "type_time": mt5.ORDER_TIME_GTC,
-        "type_filling": mt5.ORDER_FILLING_RETURN,
-    }
-    
-    res2 = mt5.order_send(req2)
-    if res2.retcode != mt5.TRADE_RETCODE_DONE:
-        print(f"[MT5 ERROR] E2 Order failed: {res2.comment} | retcode={res2.retcode}")
-    else:
-        print(f"[MT5] Placed E2 Limit Order at {e2:.2f} (Ticket: {res2.order})")
-        tickets.append(res2.order)
-        
+    for i, entry_key in enumerate(["Entry_1", "Entry_2"]):
+        tp_key = "TP1" if i == 0 else "TP2"
+        req = {
+            "action": mt5.TRADE_ACTION_PENDING,
+            "symbol": config.mt5_symbol,
+            "volume": volume,
+            "type": order_type,
+            "price": fibs[entry_key],
+            "sl": fibs["StopLoss"],
+            "tp": fibs[tp_key],
+            "magic": config.mt5_magic_number,
+            "comment": f"GoldStrat {entry_key}",
+            "type_time": mt5.ORDER_TIME_GTC,
+            "type_filling": mt5.ORDER_FILLING_RETURN,
+        }
+        res = mt5.order_send(req)
+        if res.retcode == mt5.TRADE_RETCODE_DONE:
+            tickets.append(res.order)
     return tickets
+
+def manage_live_positions(config, bot):
+    positions = mt5.positions_get(symbol=config.mt5_symbol)
+    if not positions: return
+    
+    magic_pos = [p for p in positions if p.magic == config.mt5_magic_number]
+    if not magic_pos: return
+
+    tick = mt5.symbol_info_tick(config.mt5_symbol)
+    curr_price = tick.bid if bot.direction == 1 else tick.ask
+    tp1 = bot.current_fibs.get("TP1")
+    
+    if tp1 and ((bot.direction == 1 and curr_price >= tp1) or (bot.direction == -1 and curr_price <= tp1)):
+        for p in magic_pos:
+            # 1. Partial Close 75% (0.1 -> 0.07) if not already partially closed
+            if "Partial" not in p.comment:
+                vol_to_close = int(p.volume * 75) / 100.0
+                if vol_to_close > 0:
+                    mt5.order_send({
+                        "action": mt5.TRADE_ACTION_DEAL, "symbol": p.symbol, "volume": vol_to_close,
+                        "type": mt5.ORDER_TYPE_SELL if p.type == 0 else mt5.ORDER_TYPE_BUY,
+                        "position": p.ticket, "price": tick.bid if p.type == 0 else tick.ask,
+                        "magic": config.mt5_magic_number, "comment": "GoldStrat Partial"
+                    })
+            
+            # 2. Move SL to Break Even
+            if p.sl != p.price_open:
+                mt5.order_send({
+                    "action": mt5.TRADE_ACTION_SLTP, "symbol": p.symbol, "position": p.ticket,
+                    "sl": p.price_open, "tp": p.tp
+                })
+
+def close_all_magic_positions(config):
+    positions = mt5.positions_get(symbol=config.mt5_symbol)
+    if positions:
+        for p in positions:
+            if p.magic == config.mt5_magic_number:
+                tick = mt5.symbol_info_tick(p.symbol)
+                mt5.order_send({
+                    "action": mt5.TRADE_ACTION_DEAL, "symbol": p.symbol, "volume": p.volume,
+                    "type": mt5.ORDER_TYPE_SELL if p.type == 0 else mt5.ORDER_TYPE_BUY,
+                    "position": p.ticket, "price": tick.bid if p.type == 0 else tick.ask,
+                    "magic": config.mt5_magic_number, "comment": "GoldStrat Flip Close"
+                })
 
 def run_live():
     config = StrategyConfig()
-    
-    if not config.use_mt5_live:
-        print("Set use_mt5_live=True in config.py")
-        return
-
-    print("="*60)
-    print("  INITIALIZING MT5 LIVE TRADING")
-    print("="*60)
-    
-    if not mt5.initialize():
-        print(f"[ERROR] initialize() failed, error code = {mt5.last_error()}")
-        return
-        
-    print(f"Connected to MT5: {mt5.terminal_info().name}")
-    print(f"Symbol: {config.mt5_symbol}")
-    print(f"Lot Size: {config.mt5_lot_size}")
-    
     bot = LiveSMCBot(config)
+    if not mt5.initialize(): return
     
-    # 1. Fetch historical candles to build context
-    num_history_candles = (config.swing_length * 3) + 10
-    print(f"Fetching last {num_history_candles} M1 candles to build market structure...")
-    
-    rates = mt5.copy_rates_from_pos(config.mt5_symbol, mt5.TIMEFRAME_M1, 0, num_history_candles)
-    if rates is None or len(rates) == 0:
-        print("[ERROR] Failed to fetch historical data from MT5.")
-        mt5.shutdown()
-        return
-        
-    # Feed historical candles to bot
-    for rate in rates[:-1]: # Exclude the very last candle as it might be currently forming
-        dt = pd.to_datetime(rate['time'], unit='s', utc=True)
-        dt = dt.tz_convert(config.timezone).tz_localize(None) # Convert to local naive time for the bot
-        bot.on_candle(dt, rate['open'], rate['high'], rate['low'], rate['close'])
-        
-    print("History processing complete. Entering live polling loop...\n")
-    
-    last_processed_time = rates[-2]['time']
-    active_mt5_tickets = []
-    last_fib_state = None
+    print(f"LIVE BOT STARTED: {config.mt5_symbol} | Lot: {config.mt5_lot_size}")
 
+    # --- WARM UP PHASE ---
+    print(f"[STARTUP] Fetching last 3000 candles to warm up swings...")
+    history = mt5.copy_rates_from_pos(config.mt5_symbol, mt5.TIMEFRAME_M1, 1, 3000)
+    if history is not None:
+        for c in history:
+            bot.on_candle(datetime.fromtimestamp(c[0]), c[1], c[2], c[3], c[4])
+        print(f"[STARTUP] Warm-up complete. Swings found: {bot.stats['swings_found']}")
+
+    # --- STARTUP DETECTION ---
+    print(f"[STARTUP] Checking for existing orders/positions...")
+    
+    # Check for pending orders
+    existing_orders = mt5.orders_get(symbol=config.mt5_symbol)
+    if existing_orders:
+        magic_orders = [o for o in existing_orders if o.magic == config.mt5_magic_number]
+        if magic_orders:
+            print(f"          Found {len(magic_orders)} existing pending order(s).")
+    
+    # Check for live positions
+    existing_pos = mt5.positions_get(symbol=config.mt5_symbol)
+    if existing_pos:
+        magic_pos = [p for p in existing_pos if p.magic == config.mt5_magic_number]
+        if magic_pos:
+            print(f"          Found {len(magic_pos)} existing LIVE position(s).")
+            # If we are already in a trade, tell the bot not to place new ones
+            if bot.setup_active:
+                print("          -> Trade already active. Monitoring for TP1/Flip.")
+
+    last_processed_time = 0
+    
     while True:
         try:
-            # Poll the most recent 2 closed candles
-            latest_rates = mt5.copy_rates_from_pos(config.mt5_symbol, mt5.TIMEFRAME_M1, 0, 3)
-            if latest_rates is None or len(latest_rates) < 2:
-                time.sleep(1)
-                continue
-                
-            # latest_rates[-1] is the current forming candle
-            # latest_rates[-2] is the most recently CLOSED candle
-            closed_candle = latest_rates[-2]
-            
-            if closed_candle['time'] > last_processed_time:
-                # We have a newly closed M1 candle!
-                dt = pd.to_datetime(closed_candle['time'], unit='s', utc=True)
-                dt = dt.tz_convert(config.timezone).tz_localize(None)
-                
-                was_open = bot.open_orders
-                
-                # Process the new candle
-                bot.on_candle(dt, closed_candle['open'], closed_candle['high'], closed_candle['low'], closed_candle['close'])
-                
-                # Check state changes for order management
-                is_open = bot.open_orders
-                
-                # 1. Setup triggered or updated
-                if is_open:
-                    if not was_open:
-                        # New setup triggered!
-                        print("[MT5 BRIDGE] Sending physical pending orders...")
-                        active_mt5_tickets = place_pending_orders(bot, config)
-                        last_fib_state = bot.current_fibs.copy()
-                    else:
-                        # Setup already active, did fibs update? (e.g., extreme extended)
-                        if last_fib_state and bot.current_fibs != last_fib_state:
-                            print("[MT5 BRIDGE] Setup extended! Replacing pending orders with new Fibs.")
-                            cancel_pending_orders(active_mt5_tickets)
-                            active_mt5_tickets = place_pending_orders(bot, config)
-                            last_fib_state = bot.current_fibs.copy()
-                            
-                # 2. Setup invalidated (Price hit StopLoss before entry, or new BOS formed against us)
-                if was_open and not is_open and not bot.setup_active:
-                    print("[MT5 BRIDGE] Setup invalidated! Cancelling pending orders.")
-                    cancel_pending_orders(active_mt5_tickets)
-                    active_mt5_tickets = []
-                    last_fib_state = None
+            rates = mt5.copy_rates_from_pos(config.mt5_symbol, mt5.TIMEFRAME_M1, 0, 2)
+            if rates is not None and rates[-2][0] > last_processed_time:
+                candle = rates[-2]
+                bot.on_candle(datetime.fromtimestamp(candle[0]), candle[1], candle[2], candle[3], candle[4])
+                last_processed_time = candle[0]
 
-                # Note: if was_open and not is_open BUT bot.setup_active is True...
-                # This means in the simulation, the entry was HIT. 
-                # On MT5, this means our Pending Limit order was physically triggered and converted to a Market position.
-                # MT5 manages the Trade SL/TP automatically from the Pending Order, so we don't need to do anything!
+                # --- ORDER LOGIC ---
+                active_pos = mt5.positions_get(symbol=config.mt5_symbol)
+                magic_pos = [p for p in active_pos if p.magic == config.mt5_magic_number] if active_pos else []
                 
-                last_processed_time = closed_candle['time']
-            
-            # Sleep for a bit before checking MT5 again
-            time.sleep(2)
-            
-        except KeyboardInterrupt:
-            print("\nShutting down MT5 bridge...")
-            break
-        except Exception as e:
-            print(f"[MT5 BRIDGE ERROR] {e}")
+                # Check for REVERSAL (CHoCH)
+                if magic_pos and bot.setup_active:
+                    current_dir = 1 if magic_pos[0].type == 0 else -1
+                    if current_dir != bot.direction:
+                        print(f"[REVERSAL] Direction flipped to {bot.direction}! Closing old positions.")
+                        close_all_magic_positions(config)
+                        magic_pos = [] # Reset list for the logic below
+
+                if bot.setup_active and not magic_pos:
+                    # Only update pendings if no trades are live yet (or after a flip)
+                    cancel_all_magic_orders(config)
+                    place_setup_orders(bot, config)
+                elif not bot.setup_active:
+                    cancel_all_magic_orders(config)
+
+            manage_live_positions(config, bot)
             time.sleep(5)
-            
-    mt5.shutdown()
+        except Exception as e:
+            print(f"Error: {e}"); time.sleep(5)
 
 if __name__ == "__main__":
     run_live()
