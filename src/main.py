@@ -86,6 +86,52 @@ class SMCGoldBOS(Strategy):
             self._last_entry_1 = 0.0
             self._bos_filled = False
             self._expected_orders = 0
+            self._daily_losses = 0
+            self._current_day = None
+            self._last_closed_count = 0
+            self._daily_lost_bos_ids = set()  # Track which BOS setups already counted as a loss
+
+        # ── DAILY LOSS CIRCUIT BREAKER ─────────────────────────────
+        current_bar_time = self.data.index[-1]
+        today = current_bar_time.date() if hasattr(current_bar_time, 'date') else None
+
+        # Reset counter on new day
+        if today and today != self._current_day:
+            self._current_day = today
+            self._daily_losses = 0
+            self._daily_lost_bos_ids = set()
+
+        # Count newly closed losing SETUPS (not individual tickets)
+        # Count loss against the ENTRY day (when the BOS was detected)
+        closed_now = len(self.closed_trades)
+        if closed_now > self._last_closed_count:
+            for trade in self.closed_trades[self._last_closed_count:]:
+                if trade.pl < 0:
+                    entry_bar = trade.entry_bar
+                    if entry_bar < len(self.data.BOS_ID):
+                        trade_bos_id = int(self.data.BOS_ID[entry_bar])
+                    else:
+                        trade_bos_id = -1
+                    
+                    # Get the entry day of this trade
+                    entry_day = self.data.index[entry_bar].date() if entry_bar < len(self.data.index) else None
+                    
+                    # Only count once per unique BOS setup, attributed to entry day
+                    key = (entry_day, trade_bos_id)
+                    if key not in self._daily_lost_bos_ids:
+                        self._daily_lost_bos_ids.add(key)
+                        # Count against today if entered today
+                        if entry_day == today:
+                            self._daily_losses += 1
+            self._last_closed_count = closed_now
+
+        # If daily limit hit, cancel everything and skip
+        daily_max = StrategyConfig().daily_max_losses
+        if self._daily_losses >= daily_max:
+            for order in self.orders:
+                if not getattr(order, 'is_contingent', False):
+                    order.cancel()
+            return
 
         # ── 2. HANDLE SETUPS ───────────────────────────
         # Note: We deliberately allow concurrent open trades. We merely check if 
@@ -113,19 +159,28 @@ class SMCGoldBOS(Strategy):
 
             place_orders = False
 
-            if is_new_bos:
+            if is_new_bos or (fibs_changed and not self._bos_filled):
                 self._last_bos_id = bos_id
                 self._last_entry_1 = entry_1
-                self._bos_filled = False
                 
-                # Clear any lingering entry orders from old setups
-                for order in self.orders:
-                    if not getattr(order, 'is_contingent', False):
-                        order.cancel()
-                place_orders = True
+                if is_new_bos:
+                    self._bos_filled = False
+                
+                # --- ADVANCED TRADE MANAGEMENT (DISABLED FOR COMPARISON) ---
+                # for trade in self.trades:
+                #     if (trade.is_long and direction == 1) or (trade.is_short and direction == -1):
+                #         if trade.is_long:
+                #             trade.sl = max(trade.sl, sl_price) if trade.sl else sl_price
+                #         else:
+                #             trade.sl = min(trade.sl, sl_price) if trade.sl else sl_price
+                #         trade.tp = tp2
+                #     elif (trade.is_long and direction == -1) or (trade.is_short and direction == 1):
+                #         if trade.is_long:
+                #             trade.sl = max(trade.sl, entry_1) if trade.sl else entry_1
+                #         else:
+                #             trade.sl = min(trade.sl, entry_1) if trade.sl else entry_1
 
-            elif fibs_changed and not self._bos_filled:
-                self._last_entry_1 = entry_1
+                # Clear any lingering entry orders from old setups
                 for order in self.orders:
                     if not getattr(order, 'is_contingent', False):
                         order.cancel()
@@ -144,11 +199,10 @@ class SMCGoldBOS(Strategy):
                 total_risk = self.equity * self.risk_pct
                 half_risk = total_risk / 2.0  # split equally between 2 entries
 
-                # Helper for Exness minimum contract sizing
-                step = StrategyConfig().internal_step_size
+                # Position sizing: with step=1, we get fine-grained integer
+                # sizes that accurately model the 10% risk target
                 def _round_to_step(target_size: float) -> int:
-                    s = int((target_size // step) * step)
-                    return max(step, s) if target_size > 0 else 0
+                    return max(1, int(target_size)) if target_size > 0 else 0
 
                 # Entry 1 sizes
                 dist_1 = abs(entry_1 - sl_price)
@@ -259,7 +313,7 @@ def main():
 
     stats = bt.run()
 
-    # Scale stats backwards by 100 for display (excluding percentages)
+    # Scale internal cents back to real USD for display
     display_stats = stats.copy()
     for key in ['Equity Final [$]', 'Equity Peak [$]', 'Commissions [$]']:
         if key in display_stats:
@@ -297,13 +351,13 @@ def main():
             base_journal = pd.DataFrame()
             base_journal['Type'] = trades_df['Type']
             base_journal['BOS_Occurred_At'] = trades_df['BOS_Occurred_At']
-            base_journal['Size'] = (trades_df['Size'].abs() / 100.0)
+            base_journal['Size'] = (trades_df['Size'].abs() / 10000.0)  # internal units -> real lots
             base_journal['Entry_Price'] = trades_df['EntryPrice']
             base_journal['SL_Price'] = trades_df['Entry_Stop Loss']
             base_journal['TP1_Price'] = trades_df['Entry_TP1']
             base_journal['TP2_Price'] = trades_df['Entry_TP2']
-            base_journal['Risk_Amount_$'] = ((trades_df['Size'].abs() * (trades_df['EntryPrice'] - trades_df['Entry_Stop Loss']).abs()) / 100.0)
-            base_journal['PnL'] = (trades_df['PnL'] / 100.0)
+            base_journal['Risk_Amount_$'] = ((trades_df['Size'].abs() * (trades_df['EntryPrice'] - trades_df['Entry_Stop Loss']).abs()) / 10000.0)
+            base_journal['PnL'] = (trades_df['PnL'] / 10000.0)
             base_journal['Fib_50_Price'] = trades_df['Entry_Entry_50']
             base_journal['Fib_75_Price'] = trades_df['Entry_Entry_75']
             
@@ -346,11 +400,9 @@ def main():
         traceback.print_exc()
         print(f"\n[ERROR] Could not save trade journal: {e}")
 
-    # ── Interactive chart ───────────────────────────────────────────
-    import os
-    plot_file = os.path.join(os.path.dirname(__file__), "..", "outputs", "charts", "SMCGoldBOS.html")
-    print(f"\nOpening interactive chart in browser (Saved to: {plot_file}) ...")
-    bt.plot(filename=plot_file, resample=True, superimpose=False)
+    # ── Interactive chart (TradingView Canvas — zero lag) ─────────────
+    from chart_generator import generate_chart
+    generate_chart(processed, stats)
 
 
 if __name__ == "__main__":

@@ -37,6 +37,7 @@ class LiveSMCBot:
         self.stats = {"swings_found": 0, "bos_detected": 0, "trades_triggered": 0}
 
         # ── Dashboard state ──────────────────────────────────────────
+        self.live_trade = None  # None or Dict: { 'direction', 'fibs', 'open_orders', 'filled' }
         self.chart_candles = collections.deque(maxlen=300)  # Last 300 candles for chart
         self.recent_events = collections.deque(maxlen=50)   # Last 50 log events
         self._state_file = os.path.join(
@@ -68,6 +69,7 @@ class LiveSMCBot:
             "direction": self.direction,
             "open_orders": self.open_orders,
             "fibs": fibs,
+            "live_trade": self.live_trade,
             "stats": self.stats,
             "candles": candles,
             "events": list(self.recent_events),
@@ -206,6 +208,8 @@ class LiveSMCBot:
                         self.current_fibs = calculate_fib_levels(peak, self.current_extreme, self.config, -1)
                         self.setup_active = True
                         self.open_orders = True
+                        self._sim_e1_filled = False
+                        self._sim_e2_filled = False
                         self.stats["bos_detected"] += 1
 
                         print(f"       -> Stop Loss: {self.current_fibs['StopLoss']:.2f}")
@@ -239,6 +243,8 @@ class LiveSMCBot:
                         self.current_fibs = calculate_fib_levels(trough, self.current_extreme, self.config, 1)
                         self.setup_active = True
                         self.open_orders = True
+                        self._sim_e1_filled = False
+                        self._sim_e2_filled = False
                         self.stats["bos_detected"] += 1
 
                         print(f"       -> Stop Loss: {self.current_fibs['StopLoss']:.2f}")
@@ -259,10 +265,47 @@ class LiveSMCBot:
                 entry1_hit = (self.direction == -1 and high >= self.current_fibs["Entry_1"]) or \
                              (self.direction == 1 and low <= self.current_fibs["Entry_1"])
                 
-                if entry1_hit:
-                    self._emit(f"[{timestamp}] [EXECUTION] Limit Order hit at {self.current_fibs['Entry_1']:.2f}! Trade is LIVE.")
-                    self.open_orders = False
+                entry2_hit = (self.direction == -1 and high >= self.current_fibs["Entry_2"]) or \
+                             (self.direction == 1 and low <= self.current_fibs["Entry_2"])
+                
+                if entry1_hit and getattr(self, '_sim_e1_filled', False) is False:
+                    self._emit(f"[{timestamp}] [EXECUTION] Limit Order (50%) hit at {self.current_fibs['Entry_1']:.2f}! Trade is LIVE.")
+                    self._sim_e1_filled = True
                     self.stats["trades_triggered"] += 1
+                    
+                if entry2_hit and getattr(self, '_sim_e2_filled', False) is False:
+                    self._emit(f"[{timestamp}] [EXECUTION] Limit Order (75%) hit at {self.current_fibs['Entry_2']:.2f}! Trade is LIVE.")
+                    self._sim_e2_filled = True
+                    self.stats["trades_triggered"] += 1
+
+                if entry1_hit or entry2_hit:
+                    self.open_orders = False
+                    # Copy to live trade tracking
+                    if self.live_trade is None:
+                        self.live_trade = {
+                            "direction": self.direction,
+                            "fibs": self.current_fibs.copy(),
+                            "e1_filled": self._sim_e1_filled,
+                            "e2_filled": self._sim_e2_filled
+                        }
+                    else:
+                        self.live_trade["e1_filled"] = self._sim_e1_filled
+                        self.live_trade["e2_filled"] = self._sim_e2_filled
+
+        # 5.5. Simulate Live Trade Exits (SL / TP2)
+        if self.live_trade is not None:
+            ldir = self.live_trade["direction"]
+            lfibs = self.live_trade["fibs"]
+            
+            sl_hit = (ldir == -1 and high > lfibs["StopLoss"]) or (ldir == 1 and low < lfibs["StopLoss"])
+            tp2_hit = (ldir == -1 and low < lfibs["TP2"]) or (ldir == 1 and high > lfibs["TP2"])
+            
+            if sl_hit:
+                self._emit(f"[{timestamp}] [EXIT] Live Trade hit Stop Loss at {lfibs['StopLoss']:.2f}.")
+                self.live_trade = None
+            elif tp2_hit:
+                self._emit(f"[{timestamp}] [EXIT] Live Trade hit Take Profit 2 at {lfibs['TP2']:.2f}.")
+                self.live_trade = None
 
         # 6. Write dashboard state every candle
         self._write_state(timestamp)

@@ -58,11 +58,14 @@ class StrategyConfig:
     fast_swing_n: int = 15          # Faster confirmation window (in candles)
     fast_swing_mult: float = 2.0    # Distance multiplier (2.0x min_bos_move)
 
+    # ── Risk Management ──────────────────────────────────────────────
+    daily_max_losses: int = 3       # Stop trading after N losing SETUPS in one day
+
     # ── Data Source ──────────────────────────────────────────────────
-    use_mt5_data: bool = False     # Pull data directly from MT5 terminal for backtest
+    use_mt5_data: bool = True     # Pull data directly from MT5 terminal for backtest
     use_csv: bool = False
     csv_path: str = r"C:\Users\sawee\Desktop\Python\GoldStrat\data\XAUUSDm_M1_202601140427_202604280737.csv"
-    backtest_history_candles: int = 100000
+    backtest_history_candles: int = 7500
     yf_period: str = "7d"
     yf_interval: str = "1m"
 
@@ -88,7 +91,7 @@ class StrategyConfig:
             self.min_bos_move = 2.0      # Relaxed: catch smaller structural shifts
             self.risk_pct = 0.10         # 10% risk per setup (1,000 cents)
             self.cash = 10000.0          # $100 Cent Account (10,000 cents)
-            self.internal_step_size = 100 # 0.01 lot = 100 internal units
+            self.internal_step_size = 1   # Fine-grained sizing for accurate risk modeling
         elif self.asset.upper() == "SILVER":
             self.yf_ticker = "SI=F"
             self.min_bos_move = 0.08
