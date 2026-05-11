@@ -2,9 +2,13 @@ import time
 import pandas as pd
 from datetime import datetime
 import MetaTrader5 as mt5
-from config import StrategyConfig
-from live_simulation import LiveSMCBot
-from strategy import is_valid_time_window, calculate_fib_levels
+import sys
+import os
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
+from core.config import StrategyConfig
+from live.live_simulation import LiveSMCBot
+from core.strategy import is_valid_time_window, calculate_fib_levels
 
 def cancel_all_magic_orders(config):
     orders = mt5.orders_get(symbol=config.mt5_symbol)
@@ -123,10 +127,18 @@ def run_live():
     # --- WARM UP PHASE ---
     print(f"[STARTUP] Fetching last 3000 candles to warm up swings...")
     history = mt5.copy_rates_from_pos(config.mt5_symbol, mt5.TIMEFRAME_M1, 1, 3000)
-    if history is not None:
+    if history is not None and len(history) > 0:
         for c in history:
             bot.on_candle(datetime.fromtimestamp(c[0]), c[1], c[2], c[3], c[4])
         print(f"[STARTUP] Warm-up complete. Swings found: {bot.stats['swings_found']}")
+    else:
+        error = mt5.last_error()
+        print(f"\n[ERROR] Failed to fetch data for {config.mt5_symbol}. MT5 Error: {error}")
+        print("-> Are you logged into the correct account?")
+        print(f"-> Does '{config.mt5_symbol}' exist on this broker? (Check for suffixes like XAUUSD, XAUUSD.pro, etc.)")
+        print("-> Is the symbol added to your 'Market Watch' window?")
+        print("Exiting...\n")
+        return
 
     # --- STARTUP DETECTION ---
     print(f"[STARTUP] Checking for existing orders/positions...")

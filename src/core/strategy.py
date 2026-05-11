@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 import pytz
-from config import StrategyConfig
+from core.config import StrategyConfig
 
 # ═══════════════════════════════════════════════════════════════════════
 #  Time window filter

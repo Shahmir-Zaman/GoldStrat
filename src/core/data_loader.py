@@ -2,7 +2,7 @@
 import pandas as pd
 import sys
 
-from config import StrategyConfig
+from core.config import StrategyConfig
 
 
 def load_from_yfinance(config: StrategyConfig) -> pd.DataFrame:
@@ -176,10 +176,35 @@ def _normalise(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def load_data(config: StrategyConfig) -> pd.DataFrame:
+def load_data(config: StrategyConfig):
     """Router — picks the right loader based on config."""
     if config.use_mt5_data:
-        return load_from_mt5(config)
-    if config.use_csv:
-        return load_from_csv(config)
-    return load_from_yfinance(config)
+        df = load_from_mt5(config)
+    elif config.use_csv:
+        df = load_from_csv(config)
+    else:
+        df = load_from_yfinance(config)
+        
+    if getattr(config, 'use_mtf_strategy', False):
+        htf_str = config.htf_interval.replace('m', 'min').replace('h', 'h')
+        ltf_str = config.ltf_interval.replace('m', 'min').replace('h', 'h')
+        
+        htf_df = df.resample(htf_str).agg({
+            'Open': 'first',
+            'High': 'max',
+            'Low': 'min',
+            'Close': 'last',
+            'Volume': 'sum'
+        }).dropna()
+        
+        ltf_df = df.resample(ltf_str).agg({
+            'Open': 'first',
+            'High': 'max',
+            'Low': 'min',
+            'Close': 'last',
+            'Volume': 'sum'
+        }).dropna()
+        
+        return {"htf": htf_df, "ltf": ltf_df}
+        
+    return df

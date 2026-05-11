@@ -62,16 +62,21 @@ class StrategyConfig:
     daily_max_losses: int = 3       # Stop trading after N losing SETUPS in one day
 
     # ── Data Source ──────────────────────────────────────────────────
-    use_mt5_data: bool = True     # Pull data directly from MT5 terminal for backtest
-    use_csv: bool = False
-    csv_path: str = r"C:\Users\sawee\Desktop\Python\GoldStrat\data\XAUUSDm_M1_202601140427_202604280737.csv"
-    backtest_history_candles: int = 7500
+    use_mt5_data: bool = False     # Pull data directly from MT5 terminal for backtest
+    use_csv: bool = True
+    csv_path: str = r"C:\Users\sawee\Desktop\Python\GoldStrat\data\XAUUSDc_M5.csv"
+    backtest_history_candles: int = 45000
     yf_period: str = "7d"
     yf_interval: str = "1m"
 
+    # ── Multi-Timeframe Strategy (MTF) ───────────────────────────────
+    use_mtf_strategy: bool = True
+    htf_interval: str = "30m"  # Higher Timeframe for Trend & Zones
+    ltf_interval: str = "5m"   # Lower Timeframe for Entry (CHoCH/BOS)
+
     # ── MT5 Live Trading Configuration ───────────────────────────────
     use_mt5_live: bool = True
-    mt5_symbol: str = "XAUUSDm"
+    mt5_symbol: str = "XAUUSDc"
     mt5_magic_number: int = 20261337
     mt5_lot_size: float = 0.1
 

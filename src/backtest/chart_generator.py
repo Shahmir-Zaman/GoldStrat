@@ -16,7 +16,7 @@ def generate_chart(processed_df: pd.DataFrame, stats, output_path: str = None):
     Uses Canvas rendering via CDN — no Python packages required.
     """
     if output_path is None:
-        output_path = os.path.join(os.path.dirname(__file__), "..", "outputs", "charts", "SMCGoldBOS_pro.html")
+        output_path = os.path.join(os.path.dirname(__file__), "..", "..", "outputs", "charts", "SMCGoldBOS_pro.html")
 
     trades_df = stats['_trades']
     equity_curve = stats['_equity_curve']

@@ -10,7 +10,7 @@ import http.server
 import os
 
 PORT = 8765
-SERVE_DIR = os.path.join(os.path.dirname(__file__), "..", "outputs")
+SERVE_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "outputs")
 
 
 class CORSHandler(http.server.SimpleHTTPRequestHandler):

@@ -6,11 +6,17 @@
 #   • SL moves to breakeven on the remaining 25 %
 #   • 25 % runs to TP2
 
+import sys
+import os
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
 from backtesting import Backtest, Strategy
 
-from config import StrategyConfig
-from data_loader import load_data
-from strategy import run_strategy
+from core.config import StrategyConfig
+from core.data_loader import load_data
+from core.strategy import run_strategy
+from core.mtf_strategy import run_mtf_strategy
+import numpy as np
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -151,8 +157,16 @@ class SMCGoldBOS(Strategy):
             tp1 = self.data.TP1[-1]
             tp2 = self.data.TP2[-1]
 
-            if any(v != v for v in (sl_price, entry_1, entry_2, tp1, tp2)):
-                return
+            use_mtf = StrategyConfig().use_mtf_strategy
+            if use_mtf:
+                if any(v != v for v in (sl_price, entry_1, tp1, tp2)):
+                    return
+                # Prevent invalid MTF orders if price already blew past TP
+                if direction == 1 and tp1 <= entry_1: return
+                if direction == -1 and tp1 >= entry_1: return
+            else:
+                if any(v != v for v in (sl_price, entry_1, entry_2, tp1, tp2)):
+                    return
 
             is_new_bos = (bos_id != self._last_bos_id)
             fibs_changed = (abs(entry_1 - self._last_entry_1) > 0.0001)
@@ -197,15 +211,15 @@ class SMCGoldBOS(Strategy):
             if place_orders:
                 # ── Position sizing ─────────────────────────────────────
                 total_risk = self.equity * self.risk_pct
-                half_risk = total_risk / 2.0  # split equally between 2 entries
+                
+                use_mtf = StrategyConfig().use_mtf_strategy
+                # MTF uses market execution on LTF BOS (1 entry only, risking full 10%)
+                half_risk = total_risk if use_mtf else total_risk / 2.0  
 
-                # Position sizing: with step=1, we get fine-grained integer
-                # sizes that accurately model the 10% risk target
                 def _round_to_step(target_size: float) -> int:
                     return max(1, int(target_size)) if target_size > 0 else 0
 
-                # Entry 1 sizes
-                dist_1 = abs(entry_1 - sl_price)
+                dist_1 = abs(entry_1 - sl_price) if not np.isnan(entry_1) else 0
                 if dist_1 > 0:
                     full_size_1 = half_risk / dist_1
                     size_1_tp1 = _round_to_step(full_size_1 * self.tp1_close_pct)
@@ -213,33 +227,27 @@ class SMCGoldBOS(Strategy):
                 else:
                     size_1_tp1 = size_1_tp2 = 0
 
-                # Entry 2 sizes
-                dist_2 = abs(entry_2 - sl_price)
-                if dist_2 > 0:
+                dist_2 = abs(entry_2 - sl_price) if not np.isnan(entry_2) else 0
+                if dist_2 > 0 and not use_mtf:
                     full_size_2 = half_risk / dist_2
                     size_2_tp1 = _round_to_step(full_size_2 * self.tp1_close_pct)
                     size_2_tp2 = _round_to_step(full_size_2 * (1 - self.tp1_close_pct))
                 else:
                     size_2_tp1 = size_2_tp2 = 0
 
+                lim_1 = None if use_mtf else entry_1
+                lim_2 = None if use_mtf else entry_2
+
                 if direction == -1:
-                    # Entry 1 → TP1 (75 %)
-                    if size_1_tp1 > 0: self.sell(limit=entry_1, sl=sl_price, tp=tp1, size=size_1_tp1)
-                    # Entry 1 → TP2 (25 %)
-                    if size_1_tp2 > 0: self.sell(limit=entry_1, sl=sl_price, tp=tp2, size=size_1_tp2)
-                    # Entry 2 → TP1 (75 %)
-                    if size_2_tp1 > 0: self.sell(limit=entry_2, sl=sl_price, tp=tp1, size=size_2_tp1)
-                    # Entry 2 → TP2 (25 %)
-                    if size_2_tp2 > 0: self.sell(limit=entry_2, sl=sl_price, tp=tp2, size=size_2_tp2)
+                    if size_1_tp1 > 0: self.sell(limit=lim_1, sl=sl_price, tp=tp1, size=size_1_tp1)
+                    if size_1_tp2 > 0: self.sell(limit=lim_1, sl=sl_price, tp=tp2, size=size_1_tp2)
+                    if size_2_tp1 > 0: self.sell(limit=lim_2, sl=sl_price, tp=tp1, size=size_2_tp1)
+                    if size_2_tp2 > 0: self.sell(limit=lim_2, sl=sl_price, tp=tp2, size=size_2_tp2)
                 elif direction == 1:
-                    # Entry 1 → TP1 (75 %)
-                    if size_1_tp1 > 0: self.buy(limit=entry_1, sl=sl_price, tp=tp1, size=size_1_tp1)
-                    # Entry 1 → TP2 (25 %)
-                    if size_1_tp2 > 0: self.buy(limit=entry_1, sl=sl_price, tp=tp2, size=size_1_tp2)
-                    # Entry 2 → TP1 (75 %)
-                    if size_2_tp1 > 0: self.buy(limit=entry_2, sl=sl_price, tp=tp1, size=size_2_tp1)
-                    # Entry 2 → TP2 (25 %)
-                    if size_2_tp2 > 0: self.buy(limit=entry_2, sl=sl_price, tp=tp2, size=size_2_tp2)
+                    if size_1_tp1 > 0: self.buy(limit=lim_1, sl=sl_price, tp=tp1, size=size_1_tp1)
+                    if size_1_tp2 > 0: self.buy(limit=lim_1, sl=sl_price, tp=tp2, size=size_1_tp2)
+                    if size_2_tp1 > 0: self.buy(limit=lim_2, sl=sl_price, tp=tp1, size=size_2_tp1)
+                    if size_2_tp2 > 0: self.buy(limit=lim_2, sl=sl_price, tp=tp2, size=size_2_tp2)
 
                 self._expected_orders = sum(1 for s in [size_1_tp1, size_1_tp2, size_2_tp1, size_2_tp2] if s > 0)
 
@@ -288,17 +296,19 @@ def main():
     print("=" * 60)
     print("  SMC Gold BOS Strategy — Backtest")
     print("=" * 60)
-    df = load_data(config)
+    data_res = load_data(config)
     
-    # ── Filter dates ────────────────────────────────────────────────
-    # Only use data from 13th Feb onwards
-    df = df.loc['2026-02-13':]
-    
-    print(f"Data loaded: {len(df)} candles  "
-          f"({df.index[0]}  to  {df.index[-1]})\n")
-
-    # ── Run strategy signal engine ──────────────────────────────────
-    processed = run_strategy(df, config)
+    # ── Filter dates & Run Strategy ─────────────────────────────────
+    if config.use_mtf_strategy:
+        htf_df = data_res['htf'].loc['2026-02-13':]
+        ltf_df = data_res['ltf'].loc['2026-02-13':]
+        print(f"Data loaded: {len(ltf_df)} LTF candles, {len(htf_df)} HTF candles")
+        processed = run_mtf_strategy(htf_df, ltf_df, config)
+    else:
+        df = data_res.loc['2026-02-13':]
+        print(f"Data loaded: {len(df)} candles  "
+              f"({df.index[0]}  to  {df.index[-1]})\n")
+        processed = run_strategy(df, config)
 
     # ── Backtest ────────────────────────────────────────────────────
     print("\nRunning backtest ...")
@@ -386,7 +396,7 @@ def main():
             journal['PnL'] = journal['PnL'].round(2)
             
             import os
-            journal_path = os.path.join(os.path.dirname(__file__), "..", "outputs", "journals", "trade_journal.csv")
+            journal_path = os.path.join(os.path.dirname(__file__), "..", "..", "outputs", "journals", "trade_journal.csv")
             journal.to_csv(journal_path, index=False)
             
             print(f"\n[SUCCESS] Trade journal successfully saved to: {journal_path}")

@@ -5,9 +5,9 @@ import numpy as np
 import pandas as pd
 from datetime import datetime
 
-from config import StrategyConfig
-from data_loader import load_data
-from strategy import is_valid_time_window, calculate_fib_levels
+from core.config import StrategyConfig
+from core.data_loader import load_data
+from core.strategy import is_valid_time_window, calculate_fib_levels
 
 
 class LiveSMCBot:
@@ -38,10 +38,10 @@ class LiveSMCBot:
 
         # ── Dashboard state ──────────────────────────────────────────
         self.live_trade = None  # None or Dict: { 'direction', 'fibs', 'open_orders', 'filled' }
-        self.chart_candles = collections.deque(maxlen=300)  # Last 300 candles for chart
+        self.chart_candles = collections.deque(maxlen=3000)  # Last 3000 candles for chart
         self.recent_events = collections.deque(maxlen=50)   # Last 50 log events
         self._state_file = os.path.join(
-            os.path.dirname(__file__), "..", "outputs", "live_state.json"
+            os.path.dirname(__file__), "..", "..", "outputs", "live_state.json"
         )
 
     def _emit(self, message: str):
